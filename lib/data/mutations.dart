@@ -398,39 +398,15 @@ extension LibraryMutations on AppDatabase {
 
   /// 删除附件行，返回其相对路径交由文件层清理。
   ///
-  /// 附件下的标注/回复**不物理删除**：先打墓碑再删附件行。之前直接删行会触发
-  /// ON DELETE CASCADE，把用户（以及共读者）写过的所有高亮与批注永久抹掉，
-  /// 还让同步层拿不到追删依据；软删保留墓碑，与全项目的删除语义一致。
+  /// 注意：标注/回复通过外键 ON DELETE CASCADE 随附件行一起物理删除，
+  /// 因此 UI 必须先把"该附件上的 N 条标注会一起消失"说清楚（见详情页）。
+  /// 外键不改 NO ACTION 就留不住墓碑，所以这里不做假的软删。
   Future<String?> deleteAttachment(int attachmentId) async {
     return transaction(() async {
       final row =
           await (select(attachments)..where((t) => t.id.equals(attachmentId)))
               .getSingleOrNull();
       if (row == null) return null;
-      final now = DateTime.now();
-      final annotationIds = await (selectOnly(annotations)
-            ..addColumns([annotations.id])
-            ..where(annotations.attachmentId.equals(attachmentId) &
-                annotations.deletedAt.isNull()))
-          .map((r) => r.read(annotations.id))
-          .get();
-      if (annotationIds.isNotEmpty) {
-        await (update(annotations)
-              ..where((t) => t.attachmentId.equals(attachmentId)))
-            .write(AnnotationsCompanion(
-          deletedAt: Value(now),
-          updatedAt: Value(now),
-        ));
-        final ids = annotationIds.whereType<int>().toList();
-        if (ids.isNotEmpty) {
-          await (update(annotationComments)
-                ..where((t) => t.annotationId.isIn(ids)))
-              .write(AnnotationCommentsCompanion(
-            deletedAt: Value(now),
-            updatedAt: Value(now),
-          ));
-        }
-      }
       await (delete(attachments)..where((t) => t.id.equals(attachmentId))).go();
       return row.relPath;
     });

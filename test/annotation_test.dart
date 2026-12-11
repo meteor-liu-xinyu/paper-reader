@@ -74,6 +74,32 @@ void main() {
       expect(await db.watchAnnotations(attId).first, hasLength(1));
     });
 
+    test('重复划选同一句时，新输入的批注合并进既有标注', () async {
+      final rects = [
+        [10.0, 100.0, 200.0, 85.0]
+      ];
+      final a = await db.createAnnotation(
+        attachmentId: attId,
+        page: 1,
+        quote: 'important claim',
+        rects: rects,
+        comment: '第一版批注',
+      );
+      final b = await db.createAnnotation(
+        attachmentId: attId,
+        page: 1,
+        quote: 'important claim',
+        rects: rects,
+        comment: '补充的新想法',
+      );
+      expect(b, a);
+      final list = await db.watchAnnotations(attId).first;
+      expect(list, hasLength(1));
+      // 之前这里直接返回旧 id，用户新写的批注被静默丢弃。
+      expect(list.single.comment, '补充的新想法');
+      expect(list.single.version, greaterThan(1));
+    });
+
     test('软删除后从流中消失，同锚点可重新创建', () async {
       final rects = [
         [0.0, 10.0, 5.0, 5.0]

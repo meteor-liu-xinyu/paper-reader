@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:drift/drift.dart' show Variable;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:paper_reader/data/database.dart';
@@ -65,6 +66,47 @@ void main() {
         .getSingle();
     expect((progress.data['c'] as num).toInt(), 0);
     expect(await db.isRelPathReferenced(stored.relPath), isFalse);
+  });
+
+  test('删除附件会级联删除标注与回复，删除前必须提示（UI 已统计数量）', () async {
+    final itemId = await db.insertItem(title: 'Annotated Paper');
+    final stored = await store.ingestBytes([5, 6, 7]);
+    final attId = await db.insertAttachment(
+      relPath: stored.relPath,
+      sha256: stored.sha256,
+      originalName: 'annotated.pdf',
+      byteSize: stored.byteSize,
+      pageCount: 3,
+      itemId: itemId,
+    );
+    final annotationId = await db.createAnnotation(
+      attachmentId: attId,
+      page: 2,
+      quote: 'key sentence',
+      rects: [
+        [1.0, 2.0, 3.0, 4.0]
+      ],
+      comment: '值得引用',
+    );
+    final commentId = await db.addAnnotationComment(
+        annotationId: annotationId, body: '同感');
+    expect(await db.countAnnotationsForAttachment(attId), 1);
+
+    await db.deleteAttachment(attId);
+
+    // 外键 ON DELETE CASCADE：附件没了，标注与回复一起物理消失。
+    // 这条测试固定行为，防止 UI 又在没有提示的情况下悄悄丢批注。
+    final ann = await db.customSelect(
+      'SELECT COUNT(*) AS c FROM annotations WHERE id = ?',
+      variables: [Variable<int>(annotationId)],
+    ).getSingle();
+    expect((ann.data['c'] as num).toInt(), 0);
+    final comment = await db.customSelect(
+      'SELECT COUNT(*) AS c FROM annotation_comments WHERE id = ?',
+      variables: [Variable<int>(commentId)],
+    ).getSingle();
+    expect((comment.data['c'] as num).toInt(), 0);
+    expect(await db.countAnnotationsForAttachment(attId), 0);
   });
 
   test('替换文件：保留附件 id，重置进度，删掉不再被引用的旧文件', () async {
