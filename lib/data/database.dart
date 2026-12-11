@@ -190,6 +190,9 @@ const List<String> kPostCreateStatements = [
   'CREATE INDEX IF NOT EXISTS idx_attachments_item ON attachments (item_id)',
   'CREATE INDEX IF NOT EXISTS idx_attachments_pending ON attachments (item_id) WHERE item_id IS NULL',
   'CREATE INDEX IF NOT EXISTS idx_reading_progress_updated ON reading_progress (updated_at DESC)',
+  // 同一用户对同一页只保留一个书签；重复点星标不会造出多行。
+  'CREATE UNIQUE INDEX IF NOT EXISTS ux_bookmarks_page '
+      'ON bookmarks (attachment_id, user_id, page)',
   'CREATE INDEX IF NOT EXISTS idx_import_runs_source ON import_runs (source_type, started_at DESC)',
 
   // ---- 列表页聚合视图：消除 N+1 ----
@@ -223,6 +226,7 @@ final Map<int, Future<void> Function(Migrator m, AppDatabase db)> migrationSteps
   3: _migrateV3ToV4,
   4: _migrateV4ToV5,
   5: _migrateV5ToV6,
+  6: _migrateV6ToV7,
 };
 
 @DriftDatabase(tables: [
@@ -246,6 +250,7 @@ final Map<int, Future<void> Function(Migrator m, AppDatabase db)> migrationSteps
   AnnotationComments,
   GroupPosts,
   Activities,
+  Bookmarks,
 ])
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(_openConnection());
@@ -254,7 +259,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 6;
+  int get schemaVersion => 7;
 
   /// 本机用户：单机阶段固定 id = 1，协作接入后由会话决定当前用户。
   ///
@@ -595,6 +600,30 @@ Future<void> _migrateV4ToV5(Migrator m, AppDatabase db) async {
     await db.customStatement(
         'UPDATE users SET client_uuid = ? WHERE id = ?',
         [newClientUuid(), row.data['id']]);
+  }
+}
+
+/// v6 → v7：阅读姿态（`reading_progress.zoom_mode/zoom_percent`）与页书签。
+///
+/// 幂等：v1 夹具升级时会用"当前 schema"重建 `reading_progress`（已含新列），
+/// 这里必须先探测列/表是否存在，否则老库能升级、测试夹具反而会失败。
+Future<void> _migrateV6ToV7(Migrator m, AppDatabase db) async {
+  final progressColumns =
+      await db.customSelect("PRAGMA table_info('reading_progress')").get();
+  final columnNames = {
+    for (final row in progressColumns) row.data['name'] as String,
+  };
+  if (!columnNames.contains('zoom_mode')) {
+    await m.addColumn(db.readingProgress, db.readingProgress.zoomMode);
+  }
+  if (!columnNames.contains('zoom_percent')) {
+    await m.addColumn(db.readingProgress, db.readingProgress.zoomPercent);
+  }
+  final hasBookmarks = (await db.customSelect(
+    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bookmarks'",
+  ).get()).isNotEmpty;
+  if (!hasBookmarks) {
+    await m.createTable(db.bookmarks);
   }
 }
 

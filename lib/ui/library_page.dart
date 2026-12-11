@@ -234,6 +234,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
     if (!context.mounted) return;
     await Navigator.of(context).push(MaterialPageRoute(
       builder: (_) => ReaderPage(
+        itemId: detail.item.id,
         attachmentId: att.id,
         filePath: store.absolutePath(att.relPath),
         title: detail.item.title,

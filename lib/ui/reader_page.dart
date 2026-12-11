@@ -8,7 +8,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:pdfrx/pdfrx.dart';
+import 'package:url_launcher/url_launcher.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
+import '../core/annotation_export.dart';
+import '../core/citation.dart';
 import '../core/margin_rail_layout.dart';
 import '../core/page_column.dart';
 import '../data/collab_queries.dart';
@@ -67,12 +71,15 @@ String _formatDay(DateTime d) =>
 class ReaderPage extends ConsumerStatefulWidget {
   const ReaderPage({
     super.key,
+    required this.itemId,
     required this.attachmentId,
     required this.filePath,
     required this.title,
     required this.initialPage,
   });
 
+  /// 所属条目：复制引用、导出标注头部、切附件都要用到。
+  final int itemId;
   final int attachmentId;
   final String filePath;
   final String title;
@@ -107,6 +114,12 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
 
   /// 显式跳页后允许把新页贴回目标位置；连续滚动换页不触发。
   bool _alignAfterJump = false;
+
+  /// 本附件的书签页（升序），用于顶栏星标状态与书签列表。
+  List<int> _bookmarkPages = const [];
+
+  /// 条目元数据（作者/年份/期刊/DOI），复制引用与导出标注时用。
+  ItemDetail? _itemDetail;
 
   int _page = 1;
   int _pageCount = 0;
@@ -168,7 +181,12 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     _userIdCache = ref.read(currentUserIdProvider);
     _page = widget.initialPage <= 0 ? 1 : widget.initialPage;
     _fileMissing = !File(widget.filePath).existsSync();
-    if (!_fileMissing) _loadWritableGroups();
+    if (!_fileMissing) {
+      _loadWritableGroups();
+      unawaited(_loadReaderMeta());
+      // 读论文时别让屏幕自动熄灭；退出/切后台时释放。
+      unawaited(_setWakelock(true));
+    }
     // 首帧再动系统栏：此时 Scaffold 已挂载，避免和页面转场互相打架。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -180,12 +198,43 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
   }
 
   /// 进入后台/锁屏时立刻落盘：2 秒防抖还没到就被系统回收时，
-  /// 最后翻到的那一页不该丢。
+  /// 最后翻到的那一页不该丢。同时释放常亮，别让后台一直亮着屏幕。
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive) {
       _persist();
+      unawaited(_setWakelock(false));
+    } else if (state == AppLifecycleState.resumed && !_fileMissing) {
+      unawaited(_setWakelock(true));
+    }
+  }
+
+  /// 常亮开关。个别平台插件可能不可用，失败只影响"防熄屏"，不能影响阅读。
+  Future<void> _setWakelock(bool on) async {
+    try {
+      if (on) {
+        await WakelockPlus.enable();
+      } else {
+        await WakelockPlus.disable();
+      }
+    } catch (_) {}
+  }
+
+  /// 载入条目元数据与书签（复制引用、导出标注、顶栏星标要用）。
+  Future<void> _loadReaderMeta() async {
+    try {
+      final detail =
+          await _db.loadItemDetail(widget.itemId, userId: _userId);
+      final pages =
+          await _db.bookmarkPages(widget.attachmentId, userId: _userId);
+      if (!mounted) return;
+      setState(() {
+        _itemDetail = detail;
+        _bookmarkPages = pages;
+      });
+    } catch (_) {
+      // 元数据加载失败不影响阅读本身。
     }
   }
 
@@ -218,6 +267,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
       // 退出时立即落盘，不等防抖。翻页是高频事件，只在此时与静置 2 秒后写。
       // 这里用的 `_userId` 是 initState 缓存的 id，不碰 ref（卸载后 ref 会抛错）。
       _persist();
+      unawaited(_setWakelock(false));
       // 恢复系统栏，否则退回文献库还留着全屏状态。
       unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
           overlays: SystemUiOverlay.values));
@@ -274,6 +324,256 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     _scheduleSave();
   }
 
+  void _showSnack(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(text), duration: const Duration(seconds: 2)));
+  }
+
+  // ---------------------------------------------------------------- PDF 链接
+
+  void _openPdfLink(PdfLink link) {
+    final url = link.url;
+    if (url != null) {
+      unawaited(_openExternalUri(url));
+      return;
+    }
+    final dest = link.dest;
+    if (dest != null) {
+      unawaited(_jumpToPage(dest.pageNumber));
+    }
+  }
+
+  Future<void> _openExternalUri(Uri uri) async {
+    // 只放行网页与邮件；文件/自定义 scheme 交给系统可能有风险，直接忽略。
+    if (!const {'http', 'https', 'mailto'}.contains(uri.scheme)) return;
+    try {
+      final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!ok) _showSnack('无法打开链接');
+    } catch (_) {
+      _showSnack('无法打开链接');
+    }
+  }
+
+  // ---------------------------------------------------------------- 页书签
+
+  bool get _isBookmarked => _bookmarkPages.contains(_page);
+
+  Future<void> _toggleBookmark() async {
+    final page = _page;
+    final wasBookmarked = _bookmarkPages.contains(page);
+    try {
+      if (wasBookmarked) {
+        await _db.removeBookmark(
+            attachmentId: widget.attachmentId, page: page, userId: _userId);
+      } else {
+        await _db.addBookmark(
+            attachmentId: widget.attachmentId, page: page, userId: _userId);
+      }
+      final pages =
+          await _db.bookmarkPages(widget.attachmentId, userId: _userId);
+      if (!mounted) return;
+      setState(() => _bookmarkPages = pages);
+      _showSnack(wasBookmarked ? '已取消第 $page 页书签' : '已添加第 $page 页书签');
+    } catch (e) {
+      _showSnack('书签操作失败：$e');
+    }
+  }
+
+  Future<void> _showBookmarkList() async {
+    var pages = List<int>.from(_bookmarkPages);
+    if (pages.isEmpty) {
+      _showSnack('还没有书签：点顶栏的书签图标即可添加');
+      return;
+    }
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (context, setSheetState) => SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
+                child: Row(
+                  children: [
+                    Text('书签', style: Theme.of(context).textTheme.titleMedium),
+                    const Spacer(),
+                    Text('${pages.length} 个',
+                        style: Theme.of(context).textTheme.labelSmall),
+                  ],
+                ),
+              ),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 360),
+                child: ListView(
+                  shrinkWrap: true,
+                  children: [
+                    for (final page in pages)
+                      ListTile(
+                        dense: true,
+                        leading: const Icon(Icons.bookmark, size: 20),
+                        title: Text('第 $page 页'),
+                        trailing: IconButton(
+                          tooltip: '删除书签',
+                          icon: const Icon(Icons.close, size: 18),
+                          onPressed: () async {
+                            await _db.removeBookmark(
+                                attachmentId: widget.attachmentId,
+                                page: page,
+                                userId: _userId);
+                            final fresh = await _db.bookmarkPages(
+                                widget.attachmentId,
+                                userId: _userId);
+                            if (!mounted || !sheetContext.mounted) return;
+                            setState(() => _bookmarkPages = fresh);
+                            setSheetState(() => pages = List.from(fresh));
+                            if (fresh.isEmpty && sheetContext.mounted) {
+                              Navigator.pop(sheetContext);
+                            }
+                          },
+                        ),
+                        onTap: () {
+                          Navigator.pop(sheetContext);
+                          unawaited(_jumpToPage(page));
+                        },
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------- 选区动作
+
+  /// 选区工具条右侧「更多」菜单：复制、复制引用、在文档中搜索。
+  Widget _buildSelectionMenu(ThemeData theme) {
+    return PopupMenuButton<String>(
+      tooltip: '更多',
+      icon: const Icon(Icons.more_horiz, size: 20),
+      padding: EdgeInsets.zero,
+      onSelected: (value) {
+        switch (value) {
+          case 'copy':
+            unawaited(_copySelectedText());
+          case 'cite':
+            unawaited(_copyCitation());
+          case 'search':
+            _searchSelected();
+        }
+      },
+      itemBuilder: (_) => const [
+        PopupMenuItem(
+          value: 'copy',
+          child: ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.copy, size: 20),
+            title: Text('复制文本'),
+          ),
+        ),
+        PopupMenuItem(
+          value: 'cite',
+          child: ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.format_quote, size: 20),
+            title: Text('复制引用（作者/年份/页码）'),
+          ),
+        ),
+        PopupMenuItem(
+          value: 'search',
+          child: ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.search, size: 20),
+            title: Text('在文档中搜索'),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _copySelectedText() async {
+    final text = _pendingQuote?.trim();
+    if (text == null || text.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: text));
+    _showSnack('已复制所选文字');
+  }
+
+  /// 复制一段可直接粘进笔记/综述的引用：作者. (年份). 标题. 期刊. DOI. 第 N 页.
+  Future<void> _copyCitation() async {
+    final detail = _itemDetail;
+    final page = _pendingPage ?? _page;
+    if (detail == null) {
+      _showSnack('条目信息尚未加载，请稍后再试');
+      return;
+    }
+    final item = detail.item;
+    final citation = formatCitation(
+      title: item.title,
+      year: item.year,
+      venue: item.venue,
+      doi: item.doi,
+      authors: [for (final author in detail.authors) author.name],
+      page: page,
+    );
+    await Clipboard.setData(ClipboardData(text: citation));
+    _showSnack('已复制引用');
+  }
+
+  void _searchSelected() {
+    final keyword = _pendingQuote?.trim();
+    if (keyword == null || keyword.isEmpty) return;
+    _clearSelection();
+    setState(() => _searchVisible = true);
+    _searchController.text = keyword;
+    _runSearch(keyword);
+  }
+
+  // ---------------------------------------------------------------- 标注导出
+
+  /// 把本文档的标注导出成 Markdown（引文 + 批注 + 回复），复制到剪贴板。
+  Future<void> _exportAnnotations() async {
+    final all = _annotationsByPage.values.expand((l) => l).toList()
+      ..sort((a, b) => a.page != b.page ? a.page - b.page : 0);
+    if (all.isEmpty) {
+      _showSnack('还没有标注可导出');
+      return;
+    }
+    final entries = <AnnotationExportEntry>[];
+    for (final a in all) {
+      var replies = const <AnnotationExportReply>[];
+      try {
+        final rows = await _db.loadAnnotationComments(a.id);
+        replies = [
+          for (final reply in rows)
+            (author: reply.authorName, body: reply.body),
+        ];
+      } catch (_) {
+        // 单条回复读失败不影响整篇导出。
+      }
+      entries.add((
+        page: a.page,
+        quote: a.quote,
+        comment: a.hasComment ? a.comment : null,
+        replies: replies,
+      ));
+    }
+    final markdown = buildAnnotationMarkdown(
+      title: _itemDetail?.item.title ?? widget.title,
+      annotations: entries,
+    );
+    await Clipboard.setData(ClipboardData(text: markdown));
+    _showSnack('已复制 ${all.length} 条标注（Markdown）');
+  }
+
   /// 全屏阅读时藏起状态栏/导航栏，把整块屏幕留给页面。
   void _applySystemUi(bool chromeVisible) {
     unawaited(SystemChrome.setEnabledSystemUIMode(
@@ -299,8 +599,16 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
 
   void _persist() {
     if (_page < 1) return;
+    // 记下这次阅读姿态：下次打开同一附件直接恢复，不用每篇重新调。
+    // manual 才存百分比；page/column 由模式本身决定倍率。
+    final mode = !_fitWidth
+        ? 'manual'
+        : (_fillColumnMode ? 'column' : 'page');
+    final percent = mode == 'manual' ? _zoomPercent() : null;
     unawaited(_db.saveReadingProgress(widget.attachmentId, _page,
-        userId: _userId));
+        userId: _userId,
+        zoomMode: mode,
+        zoomPercent: percent?.clamp(100.0, 400.0).toDouble()));
   }
 
   void _scheduleSave() {
@@ -618,6 +926,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
           return _AnnotationListSheet(
             annotations: all,
             railEnabled: on,
+            onExport: _exportAnnotations,
             onRailChanged: (value) async {
               final current = await sheetRef.read(settingsProvider.future);
               await sheetRef
@@ -705,6 +1014,12 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
           onTextSelectionChange: _onTextSelectionChange,
         ),
         pagePaintCallbacks: [_paintAnnotations, _paintSearchMatches],
+        // PDF 里的引用 / 章节交叉引用 / DOI 链接都可点击：外链交给系统浏览器，
+        // 内部跳转直接翻到目标页。之前没传这个参数，pdfrx 根本不会创建命中区。
+        linkHandlerParams: PdfLinkHandlerParams(
+          linkColor: theme.colorScheme.primary.withValues(alpha: 0.10),
+          onLinkTap: _openPdfLink,
+        ),
         // 加载/失败用应用自己的中文界面，而不是 pdfrx 默认的蓝屏 + 英文堆栈。
         loadingBannerBuilder: (context, bytesDownloaded, totalBytes) {
           return Center(
@@ -821,10 +1136,12 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
           }
           // 打开时按页宽 100% 铺满：先看到整页版式，字嫌小再由用户放大
           // （缩放面板 / 双击 / 捏合），不要替用户决定倍率。
-          WidgetsBinding.instance.addPostFrameCallback((_) {
+          WidgetsBinding.instance.addPostFrameCallback((_) async {
             if (!mounted) return;
             _landscape = _isLandscape(_controller.viewSize);
-            _applyFit(true);
+            await _applyFit(true);
+            // 页宽铺好之后再恢复上次的阅读姿态（铺满正文/手动倍率）。
+            if (mounted) await _restoreViewState();
           });
         },
       ),
@@ -991,6 +1308,23 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.titleSmall,
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(right: 2),
+              child: GestureDetector(
+                onLongPress: _showBookmarkList,
+                child: IconButton(
+                  tooltip: _isBookmarked
+                      ? '取消书签（长按查看全部书签）'
+                      : '添加书签（长按查看全部书签）',
+                  visualDensity: VisualDensity.compact,
+                  icon: Icon(
+                    _isBookmarked ? Icons.bookmark : Icons.bookmark_border,
+                    size: 22,
+                  ),
+                  onPressed: _toggleBookmark,
+                ),
               ),
             ),
             Padding(
@@ -1198,7 +1532,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     _landscape = landscape;
     if (!_fitWidth) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _applyFit(true);
+      if (mounted) unawaited(_applyFit(true));
     });
   }
 
@@ -1344,9 +1678,38 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
       );
 
   /// 回到自动贴合模式（打开、旋屏时用）。
-  void _applyFit(bool useWidth) {
+  Future<void> _applyFit(bool useWidth) async {
     if (!useWidth) return;
-    unawaited(_applyPageWidth(duration: const Duration(milliseconds: 180)));
+    await _applyPageWidth(duration: const Duration(milliseconds: 180));
+  }
+
+  /// 打开时恢复上次的阅读姿态：铺满正文 / 手动倍率。
+  ///
+  /// 只恢复非默认姿态；`page`（页宽 100%）是每次打开的自然起点，不用重放。
+  Future<void> _restoreViewState({int attempt = 0}) async {
+    try {
+      final record = await _db.loadReadingProgress(widget.attachmentId,
+          userId: _userId);
+      if (!mounted || record == null) return;
+      if (record.zoomMode == 'column') {
+        await _applyReadable(duration: const Duration(milliseconds: 120));
+        return;
+      }
+      if (record.zoomMode != 'manual') return;
+      final percent = record.zoomPercent;
+      if (percent == null || percent < 100 || percent > 400) return;
+      if (_fitWidthZoom() == null) {
+        // 首次布局可能还没完成，稍后补一次（与 fit 的重试同节奏）。
+        if (attempt < 3) {
+          await Future<void>.delayed(const Duration(milliseconds: 120));
+          if (mounted) await _restoreViewState(attempt: attempt + 1);
+        }
+        return;
+      }
+      _applyZoomScale(percent / 100);
+    } catch (_) {
+      // 恢复失败就停在默认页宽，不影响阅读。
+    }
   }
 
   // ------------------------------------------------------------ 正文列适配
@@ -1620,6 +1983,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
                     icon: const Icon(Icons.note_add_outlined),
                     onPressed: () => _saveWithComment(),
                   ),
+                  _buildSelectionMenu(theme),
                   const SizedBox(width: 4),
                 ],
               ),
@@ -2190,12 +2554,14 @@ class _AnnotationListSheet extends StatelessWidget {
     required this.onTapAnnotation,
     required this.railEnabled,
     required this.onRailChanged,
+    required this.onExport,
   });
 
   final List<AnnotationView> annotations;
   final void Function(AnnotationView) onTapAnnotation;
   final bool railEnabled;
   final ValueChanged<bool> onRailChanged;
+  final VoidCallback onExport;
 
   @override
   Widget build(BuildContext context) {
@@ -2206,9 +2572,20 @@ class _AnnotationListSheet extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-            child: Text('标注（${annotations.length}）',
-                style: theme.textTheme.titleMedium),
+            padding: const EdgeInsets.fromLTRB(20, 0, 8, 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text('标注（${annotations.length}）',
+                      style: theme.textTheme.titleMedium),
+                ),
+                TextButton.icon(
+                  onPressed: annotations.isEmpty ? null : onExport,
+                  icon: const Icon(Icons.ios_share, size: 18),
+                  label: const Text('导出'),
+                ),
+              ],
+            ),
           ),
           SwitchListTile(
             dense: true,

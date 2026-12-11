@@ -495,6 +495,7 @@ class ItemDetailPage extends ConsumerWidget {
     }
     await Navigator.of(context).push(MaterialPageRoute(
       builder: (_) => ReaderPage(
+        itemId: detail.item.id,
         attachmentId: att.id,
         filePath: path,
         title: detail.item.title,

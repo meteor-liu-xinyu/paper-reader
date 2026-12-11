@@ -401,6 +401,42 @@ class TagWithCount {
   final int count;
 }
 
+/// 阅读器专用查询：阅读姿态与页书签。
+extension ReaderQueries on AppDatabase {
+  /// 读取某附件上"我"的阅读进度（含上次的姿态）。
+  Future<ReadingProgressRecord?> loadReadingProgress(int attachmentId,
+      {int userId = kLocalUserId}) {
+    return (select(readingProgress)
+          ..where((t) =>
+              t.attachmentId.equals(attachmentId) & t.userId.equals(userId)))
+        .getSingleOrNull();
+  }
+
+  /// 某附件上"我"的书签页，按页码升序。
+  Future<List<int>> bookmarkPages(int attachmentId,
+      {int userId = kLocalUserId}) async {
+    final rows = await (select(bookmarks)
+          ..where((t) =>
+              t.attachmentId.equals(attachmentId) & t.userId.equals(userId))
+          ..orderBy([(t) => OrderingTerm.asc(t.page)]))
+        .get();
+    return rows.map((r) => r.page).toList(growable: false);
+  }
+
+  /// 该页是否已加书签。
+  Future<bool> isPageBookmarked(int attachmentId, int page,
+      {int userId = kLocalUserId}) async {
+    final row = await (select(bookmarks)
+          ..where((t) =>
+              t.attachmentId.equals(attachmentId) &
+              t.userId.equals(userId) &
+              t.page.equals(page))
+          ..limit(1))
+        .getSingleOrNull();
+    return row != null;
+  }
+}
+
 class AuthorWithCount {
   const AuthorWithCount({required this.id, required this.name, required this.count});
   final int id;

@@ -4258,6 +4258,31 @@ class $ReadingProgressTable extends ReadingProgress
     requiredDuringInsert: false,
     defaultValue: const Constant(1),
   );
+  static const VerificationMeta _zoomModeMeta = const VerificationMeta(
+    'zoomMode',
+  );
+  @override
+  late final GeneratedColumn<String> zoomMode = GeneratedColumn<String>(
+    'zoom_mode',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    $customConstraints:
+        'NOT NULL DEFAULT \'page\' CHECK (zoom_mode IN (\'page\',\'column\',\'manual\'))',
+    defaultValue: const CustomExpression('\'page\''),
+  );
+  static const VerificationMeta _zoomPercentMeta = const VerificationMeta(
+    'zoomPercent',
+  );
+  @override
+  late final GeneratedColumn<double> zoomPercent = GeneratedColumn<double>(
+    'zoom_percent',
+    aliasedName,
+    true,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _updatedAtMeta = const VerificationMeta(
     'updatedAt',
   );
@@ -4275,6 +4300,8 @@ class $ReadingProgressTable extends ReadingProgress
     attachmentId,
     userId,
     lastPage,
+    zoomMode,
+    zoomPercent,
     updatedAt,
   ];
   @override
@@ -4314,6 +4341,21 @@ class $ReadingProgressTable extends ReadingProgress
         lastPage.isAcceptableOrUnknown(data['last_page']!, _lastPageMeta),
       );
     }
+    if (data.containsKey('zoom_mode')) {
+      context.handle(
+        _zoomModeMeta,
+        zoomMode.isAcceptableOrUnknown(data['zoom_mode']!, _zoomModeMeta),
+      );
+    }
+    if (data.containsKey('zoom_percent')) {
+      context.handle(
+        _zoomPercentMeta,
+        zoomPercent.isAcceptableOrUnknown(
+          data['zoom_percent']!,
+          _zoomPercentMeta,
+        ),
+      );
+    }
     if (data.containsKey('updated_at')) {
       context.handle(
         _updatedAtMeta,
@@ -4341,6 +4383,14 @@ class $ReadingProgressTable extends ReadingProgress
         DriftSqlType.int,
         data['${effectivePrefix}last_page'],
       )!,
+      zoomMode: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}zoom_mode'],
+      )!,
+      zoomPercent: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}zoom_percent'],
+      ),
       updatedAt: attachedDatabase.typeMapping.read(
         DriftSqlType.dateTime,
         data['${effectivePrefix}updated_at'],
@@ -4359,11 +4409,20 @@ class ReadingProgressRecord extends DataClass
   final int attachmentId;
   final int userId;
   final int lastPage;
+
+  /// 上次的阅读姿态：`page`（页宽 100%）、`column`（铺满正文列）、
+  /// `manual`（用户手选倍率）。下次打开同一附件时恢复，省得每篇都重新调。
+  final String zoomMode;
+
+  /// `manual` 模式下的倍率（以页宽为 100%，100–400）。其它模式为 NULL。
+  final double? zoomPercent;
   final DateTime updatedAt;
   const ReadingProgressRecord({
     required this.attachmentId,
     required this.userId,
     required this.lastPage,
+    required this.zoomMode,
+    this.zoomPercent,
     required this.updatedAt,
   });
   @override
@@ -4372,6 +4431,10 @@ class ReadingProgressRecord extends DataClass
     map['attachment_id'] = Variable<int>(attachmentId);
     map['user_id'] = Variable<int>(userId);
     map['last_page'] = Variable<int>(lastPage);
+    map['zoom_mode'] = Variable<String>(zoomMode);
+    if (!nullToAbsent || zoomPercent != null) {
+      map['zoom_percent'] = Variable<double>(zoomPercent);
+    }
     map['updated_at'] = Variable<DateTime>(updatedAt);
     return map;
   }
@@ -4381,6 +4444,10 @@ class ReadingProgressRecord extends DataClass
       attachmentId: Value(attachmentId),
       userId: Value(userId),
       lastPage: Value(lastPage),
+      zoomMode: Value(zoomMode),
+      zoomPercent: zoomPercent == null && nullToAbsent
+          ? const Value.absent()
+          : Value(zoomPercent),
       updatedAt: Value(updatedAt),
     );
   }
@@ -4394,6 +4461,8 @@ class ReadingProgressRecord extends DataClass
       attachmentId: serializer.fromJson<int>(json['attachmentId']),
       userId: serializer.fromJson<int>(json['userId']),
       lastPage: serializer.fromJson<int>(json['lastPage']),
+      zoomMode: serializer.fromJson<String>(json['zoomMode']),
+      zoomPercent: serializer.fromJson<double?>(json['zoomPercent']),
       updatedAt: serializer.fromJson<DateTime>(json['updatedAt']),
     );
   }
@@ -4404,6 +4473,8 @@ class ReadingProgressRecord extends DataClass
       'attachmentId': serializer.toJson<int>(attachmentId),
       'userId': serializer.toJson<int>(userId),
       'lastPage': serializer.toJson<int>(lastPage),
+      'zoomMode': serializer.toJson<String>(zoomMode),
+      'zoomPercent': serializer.toJson<double?>(zoomPercent),
       'updatedAt': serializer.toJson<DateTime>(updatedAt),
     };
   }
@@ -4412,11 +4483,15 @@ class ReadingProgressRecord extends DataClass
     int? attachmentId,
     int? userId,
     int? lastPage,
+    String? zoomMode,
+    Value<double?> zoomPercent = const Value.absent(),
     DateTime? updatedAt,
   }) => ReadingProgressRecord(
     attachmentId: attachmentId ?? this.attachmentId,
     userId: userId ?? this.userId,
     lastPage: lastPage ?? this.lastPage,
+    zoomMode: zoomMode ?? this.zoomMode,
+    zoomPercent: zoomPercent.present ? zoomPercent.value : this.zoomPercent,
     updatedAt: updatedAt ?? this.updatedAt,
   );
   ReadingProgressRecord copyWithCompanion(ReadingProgressCompanion data) {
@@ -4426,6 +4501,10 @@ class ReadingProgressRecord extends DataClass
           : this.attachmentId,
       userId: data.userId.present ? data.userId.value : this.userId,
       lastPage: data.lastPage.present ? data.lastPage.value : this.lastPage,
+      zoomMode: data.zoomMode.present ? data.zoomMode.value : this.zoomMode,
+      zoomPercent: data.zoomPercent.present
+          ? data.zoomPercent.value
+          : this.zoomPercent,
       updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,
     );
   }
@@ -4436,13 +4515,22 @@ class ReadingProgressRecord extends DataClass
           ..write('attachmentId: $attachmentId, ')
           ..write('userId: $userId, ')
           ..write('lastPage: $lastPage, ')
+          ..write('zoomMode: $zoomMode, ')
+          ..write('zoomPercent: $zoomPercent, ')
           ..write('updatedAt: $updatedAt')
           ..write(')'))
         .toString();
   }
 
   @override
-  int get hashCode => Object.hash(attachmentId, userId, lastPage, updatedAt);
+  int get hashCode => Object.hash(
+    attachmentId,
+    userId,
+    lastPage,
+    zoomMode,
+    zoomPercent,
+    updatedAt,
+  );
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -4450,6 +4538,8 @@ class ReadingProgressRecord extends DataClass
           other.attachmentId == this.attachmentId &&
           other.userId == this.userId &&
           other.lastPage == this.lastPage &&
+          other.zoomMode == this.zoomMode &&
+          other.zoomPercent == this.zoomPercent &&
           other.updatedAt == this.updatedAt);
 }
 
@@ -4457,12 +4547,16 @@ class ReadingProgressCompanion extends UpdateCompanion<ReadingProgressRecord> {
   final Value<int> attachmentId;
   final Value<int> userId;
   final Value<int> lastPage;
+  final Value<String> zoomMode;
+  final Value<double?> zoomPercent;
   final Value<DateTime> updatedAt;
   final Value<int> rowid;
   const ReadingProgressCompanion({
     this.attachmentId = const Value.absent(),
     this.userId = const Value.absent(),
     this.lastPage = const Value.absent(),
+    this.zoomMode = const Value.absent(),
+    this.zoomPercent = const Value.absent(),
     this.updatedAt = const Value.absent(),
     this.rowid = const Value.absent(),
   });
@@ -4470,6 +4564,8 @@ class ReadingProgressCompanion extends UpdateCompanion<ReadingProgressRecord> {
     required int attachmentId,
     required int userId,
     this.lastPage = const Value.absent(),
+    this.zoomMode = const Value.absent(),
+    this.zoomPercent = const Value.absent(),
     this.updatedAt = const Value.absent(),
     this.rowid = const Value.absent(),
   }) : attachmentId = Value(attachmentId),
@@ -4478,6 +4574,8 @@ class ReadingProgressCompanion extends UpdateCompanion<ReadingProgressRecord> {
     Expression<int>? attachmentId,
     Expression<int>? userId,
     Expression<int>? lastPage,
+    Expression<String>? zoomMode,
+    Expression<double>? zoomPercent,
     Expression<DateTime>? updatedAt,
     Expression<int>? rowid,
   }) {
@@ -4485,6 +4583,8 @@ class ReadingProgressCompanion extends UpdateCompanion<ReadingProgressRecord> {
       if (attachmentId != null) 'attachment_id': attachmentId,
       if (userId != null) 'user_id': userId,
       if (lastPage != null) 'last_page': lastPage,
+      if (zoomMode != null) 'zoom_mode': zoomMode,
+      if (zoomPercent != null) 'zoom_percent': zoomPercent,
       if (updatedAt != null) 'updated_at': updatedAt,
       if (rowid != null) 'rowid': rowid,
     });
@@ -4494,6 +4594,8 @@ class ReadingProgressCompanion extends UpdateCompanion<ReadingProgressRecord> {
     Value<int>? attachmentId,
     Value<int>? userId,
     Value<int>? lastPage,
+    Value<String>? zoomMode,
+    Value<double?>? zoomPercent,
     Value<DateTime>? updatedAt,
     Value<int>? rowid,
   }) {
@@ -4501,6 +4603,8 @@ class ReadingProgressCompanion extends UpdateCompanion<ReadingProgressRecord> {
       attachmentId: attachmentId ?? this.attachmentId,
       userId: userId ?? this.userId,
       lastPage: lastPage ?? this.lastPage,
+      zoomMode: zoomMode ?? this.zoomMode,
+      zoomPercent: zoomPercent ?? this.zoomPercent,
       updatedAt: updatedAt ?? this.updatedAt,
       rowid: rowid ?? this.rowid,
     );
@@ -4518,6 +4622,12 @@ class ReadingProgressCompanion extends UpdateCompanion<ReadingProgressRecord> {
     if (lastPage.present) {
       map['last_page'] = Variable<int>(lastPage.value);
     }
+    if (zoomMode.present) {
+      map['zoom_mode'] = Variable<String>(zoomMode.value);
+    }
+    if (zoomPercent.present) {
+      map['zoom_percent'] = Variable<double>(zoomPercent.value);
+    }
     if (updatedAt.present) {
       map['updated_at'] = Variable<DateTime>(updatedAt.value);
     }
@@ -4533,6 +4643,8 @@ class ReadingProgressCompanion extends UpdateCompanion<ReadingProgressRecord> {
           ..write('attachmentId: $attachmentId, ')
           ..write('userId: $userId, ')
           ..write('lastPage: $lastPage, ')
+          ..write('zoomMode: $zoomMode, ')
+          ..write('zoomPercent: $zoomPercent, ')
           ..write('updatedAt: $updatedAt, ')
           ..write('rowid: $rowid')
           ..write(')'))
@@ -8748,6 +8860,364 @@ class ActivitiesCompanion extends UpdateCompanion<Activity> {
   }
 }
 
+class $BookmarksTable extends Bookmarks
+    with TableInfo<$BookmarksTable, Bookmark> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $BookmarksTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _idMeta = const VerificationMeta('id');
+  @override
+  late final GeneratedColumn<int> id = GeneratedColumn<int>(
+    'id',
+    aliasedName,
+    false,
+    hasAutoIncrement: true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'PRIMARY KEY AUTOINCREMENT',
+    ),
+  );
+  static const VerificationMeta _attachmentIdMeta = const VerificationMeta(
+    'attachmentId',
+  );
+  @override
+  late final GeneratedColumn<int> attachmentId = GeneratedColumn<int>(
+    'attachment_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'REFERENCES attachments (id) ON DELETE CASCADE',
+    ),
+  );
+  static const VerificationMeta _userIdMeta = const VerificationMeta('userId');
+  @override
+  late final GeneratedColumn<int> userId = GeneratedColumn<int>(
+    'user_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'REFERENCES users (id) ON DELETE CASCADE',
+    ),
+  );
+  static const VerificationMeta _pageMeta = const VerificationMeta('page');
+  @override
+  late final GeneratedColumn<int> page = GeneratedColumn<int>(
+    'page',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+    $customConstraints: 'NOT NULL CHECK (page >= 1)',
+  );
+  static const VerificationMeta _createdAtMeta = const VerificationMeta(
+    'createdAt',
+  );
+  @override
+  late final GeneratedColumn<DateTime> createdAt = GeneratedColumn<DateTime>(
+    'created_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.dateTime,
+    requiredDuringInsert: false,
+    clientDefault: DateTime.now,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    id,
+    attachmentId,
+    userId,
+    page,
+    createdAt,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'bookmarks';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<Bookmark> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('id')) {
+      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    }
+    if (data.containsKey('attachment_id')) {
+      context.handle(
+        _attachmentIdMeta,
+        attachmentId.isAcceptableOrUnknown(
+          data['attachment_id']!,
+          _attachmentIdMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_attachmentIdMeta);
+    }
+    if (data.containsKey('user_id')) {
+      context.handle(
+        _userIdMeta,
+        userId.isAcceptableOrUnknown(data['user_id']!, _userIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_userIdMeta);
+    }
+    if (data.containsKey('page')) {
+      context.handle(
+        _pageMeta,
+        page.isAcceptableOrUnknown(data['page']!, _pageMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_pageMeta);
+    }
+    if (data.containsKey('created_at')) {
+      context.handle(
+        _createdAtMeta,
+        createdAt.isAcceptableOrUnknown(data['created_at']!, _createdAtMeta),
+      );
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  Bookmark map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return Bookmark(
+      id: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}id'],
+      )!,
+      attachmentId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}attachment_id'],
+      )!,
+      userId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}user_id'],
+      )!,
+      page: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}page'],
+      )!,
+      createdAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}created_at'],
+      )!,
+    );
+  }
+
+  @override
+  $BookmarksTable createAlias(String alias) {
+    return $BookmarksTable(attachedDatabase, alias);
+  }
+}
+
+class Bookmark extends DataClass implements Insertable<Bookmark> {
+  final int id;
+  final int attachmentId;
+  final int userId;
+  final int page;
+  final DateTime createdAt;
+  const Bookmark({
+    required this.id,
+    required this.attachmentId,
+    required this.userId,
+    required this.page,
+    required this.createdAt,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['id'] = Variable<int>(id);
+    map['attachment_id'] = Variable<int>(attachmentId);
+    map['user_id'] = Variable<int>(userId);
+    map['page'] = Variable<int>(page);
+    map['created_at'] = Variable<DateTime>(createdAt);
+    return map;
+  }
+
+  BookmarksCompanion toCompanion(bool nullToAbsent) {
+    return BookmarksCompanion(
+      id: Value(id),
+      attachmentId: Value(attachmentId),
+      userId: Value(userId),
+      page: Value(page),
+      createdAt: Value(createdAt),
+    );
+  }
+
+  factory Bookmark.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return Bookmark(
+      id: serializer.fromJson<int>(json['id']),
+      attachmentId: serializer.fromJson<int>(json['attachmentId']),
+      userId: serializer.fromJson<int>(json['userId']),
+      page: serializer.fromJson<int>(json['page']),
+      createdAt: serializer.fromJson<DateTime>(json['createdAt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'id': serializer.toJson<int>(id),
+      'attachmentId': serializer.toJson<int>(attachmentId),
+      'userId': serializer.toJson<int>(userId),
+      'page': serializer.toJson<int>(page),
+      'createdAt': serializer.toJson<DateTime>(createdAt),
+    };
+  }
+
+  Bookmark copyWith({
+    int? id,
+    int? attachmentId,
+    int? userId,
+    int? page,
+    DateTime? createdAt,
+  }) => Bookmark(
+    id: id ?? this.id,
+    attachmentId: attachmentId ?? this.attachmentId,
+    userId: userId ?? this.userId,
+    page: page ?? this.page,
+    createdAt: createdAt ?? this.createdAt,
+  );
+  Bookmark copyWithCompanion(BookmarksCompanion data) {
+    return Bookmark(
+      id: data.id.present ? data.id.value : this.id,
+      attachmentId: data.attachmentId.present
+          ? data.attachmentId.value
+          : this.attachmentId,
+      userId: data.userId.present ? data.userId.value : this.userId,
+      page: data.page.present ? data.page.value : this.page,
+      createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('Bookmark(')
+          ..write('id: $id, ')
+          ..write('attachmentId: $attachmentId, ')
+          ..write('userId: $userId, ')
+          ..write('page: $page, ')
+          ..write('createdAt: $createdAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(id, attachmentId, userId, page, createdAt);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is Bookmark &&
+          other.id == this.id &&
+          other.attachmentId == this.attachmentId &&
+          other.userId == this.userId &&
+          other.page == this.page &&
+          other.createdAt == this.createdAt);
+}
+
+class BookmarksCompanion extends UpdateCompanion<Bookmark> {
+  final Value<int> id;
+  final Value<int> attachmentId;
+  final Value<int> userId;
+  final Value<int> page;
+  final Value<DateTime> createdAt;
+  const BookmarksCompanion({
+    this.id = const Value.absent(),
+    this.attachmentId = const Value.absent(),
+    this.userId = const Value.absent(),
+    this.page = const Value.absent(),
+    this.createdAt = const Value.absent(),
+  });
+  BookmarksCompanion.insert({
+    this.id = const Value.absent(),
+    required int attachmentId,
+    required int userId,
+    required int page,
+    this.createdAt = const Value.absent(),
+  }) : attachmentId = Value(attachmentId),
+       userId = Value(userId),
+       page = Value(page);
+  static Insertable<Bookmark> custom({
+    Expression<int>? id,
+    Expression<int>? attachmentId,
+    Expression<int>? userId,
+    Expression<int>? page,
+    Expression<DateTime>? createdAt,
+  }) {
+    return RawValuesInsertable({
+      if (id != null) 'id': id,
+      if (attachmentId != null) 'attachment_id': attachmentId,
+      if (userId != null) 'user_id': userId,
+      if (page != null) 'page': page,
+      if (createdAt != null) 'created_at': createdAt,
+    });
+  }
+
+  BookmarksCompanion copyWith({
+    Value<int>? id,
+    Value<int>? attachmentId,
+    Value<int>? userId,
+    Value<int>? page,
+    Value<DateTime>? createdAt,
+  }) {
+    return BookmarksCompanion(
+      id: id ?? this.id,
+      attachmentId: attachmentId ?? this.attachmentId,
+      userId: userId ?? this.userId,
+      page: page ?? this.page,
+      createdAt: createdAt ?? this.createdAt,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (id.present) {
+      map['id'] = Variable<int>(id.value);
+    }
+    if (attachmentId.present) {
+      map['attachment_id'] = Variable<int>(attachmentId.value);
+    }
+    if (userId.present) {
+      map['user_id'] = Variable<int>(userId.value);
+    }
+    if (page.present) {
+      map['page'] = Variable<int>(page.value);
+    }
+    if (createdAt.present) {
+      map['created_at'] = Variable<DateTime>(createdAt.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('BookmarksCompanion(')
+          ..write('id: $id, ')
+          ..write('attachmentId: $attachmentId, ')
+          ..write('userId: $userId, ')
+          ..write('page: $page, ')
+          ..write('createdAt: $createdAt')
+          ..write(')'))
+        .toString();
+  }
+}
+
 abstract class _$AppDatabase extends GeneratedDatabase {
   _$AppDatabase(QueryExecutor e) : super(e);
   $AppDatabaseManager get managers => $AppDatabaseManager(this);
@@ -8776,6 +9246,7 @@ abstract class _$AppDatabase extends GeneratedDatabase {
       $AnnotationCommentsTable(this);
   late final $GroupPostsTable groupPosts = $GroupPostsTable(this);
   late final $ActivitiesTable activities = $ActivitiesTable(this);
+  late final $BookmarksTable bookmarks = $BookmarksTable(this);
   @override
   Iterable<TableInfo<Table, Object?>> get allTables =>
       allSchemaEntities.whereType<TableInfo<Table, Object?>>();
@@ -8801,6 +9272,7 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     annotationComments,
     groupPosts,
     activities,
+    bookmarks,
   ];
   @override
   StreamQueryUpdateRules get streamUpdateRules => const StreamQueryUpdateRules([
@@ -8971,6 +9443,20 @@ abstract class _$AppDatabase extends GeneratedDatabase {
         limitUpdateKind: UpdateKind.delete,
       ),
       result: [TableUpdate('activities', kind: UpdateKind.delete)],
+    ),
+    WritePropagation(
+      on: TableUpdateQuery.onTableName(
+        'attachments',
+        limitUpdateKind: UpdateKind.delete,
+      ),
+      result: [TableUpdate('bookmarks', kind: UpdateKind.delete)],
+    ),
+    WritePropagation(
+      on: TableUpdateQuery.onTableName(
+        'users',
+        limitUpdateKind: UpdateKind.delete,
+      ),
+      result: [TableUpdate('bookmarks', kind: UpdateKind.delete)],
     ),
   ]);
 }
@@ -12269,6 +12755,24 @@ final class $$UsersTableReferences
       manager.$state.copyWith(prefetchedData: cache),
     );
   }
+
+  static MultiTypedResultKey<$BookmarksTable, List<Bookmark>>
+  _bookmarksRefsTable(_$AppDatabase db) => MultiTypedResultKey.fromTable(
+    db.bookmarks,
+    aliasName: 'users__id__bookmarks__user_id',
+  );
+
+  $$BookmarksTableProcessedTableManager get bookmarksRefs {
+    final manager = $$BookmarksTableTableManager(
+      $_db,
+      $_db.bookmarks,
+    ).filter((f) => f.userId.id.sqlEquals($_itemColumn<int>('id')!));
+
+    final cache = $_typedResult.readTableOrNull(_bookmarksRefsTable($_db));
+    return ProcessedTableManager(
+      manager.$state.copyWith(prefetchedData: cache),
+    );
+  }
 }
 
 class $$UsersTableFilterComposer extends Composer<_$AppDatabase, $UsersTable> {
@@ -12530,6 +13034,31 @@ class $$UsersTableFilterComposer extends Composer<_$AppDatabase, $UsersTable> {
           }) => $$ActivitiesTableFilterComposer(
             $db: $db,
             $table: $db.activities,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return f(composer);
+  }
+
+  Expression<bool> bookmarksRefs(
+    Expression<bool> Function($$BookmarksTableFilterComposer f) f,
+  ) {
+    final $$BookmarksTableFilterComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.id,
+      referencedTable: $db.bookmarks,
+      getReferencedColumn: (t) => t.userId,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$BookmarksTableFilterComposer(
+            $db: $db,
+            $table: $db.bookmarks,
             $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
             joinBuilder: joinBuilder,
             $removeJoinBuilderFromRootComposer:
@@ -12846,6 +13375,31 @@ class $$UsersTableAnnotationComposer
     );
     return f(composer);
   }
+
+  Expression<T> bookmarksRefs<T extends Object>(
+    Expression<T> Function($$BookmarksTableAnnotationComposer a) f,
+  ) {
+    final $$BookmarksTableAnnotationComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.id,
+      referencedTable: $db.bookmarks,
+      getReferencedColumn: (t) => t.userId,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$BookmarksTableAnnotationComposer(
+            $db: $db,
+            $table: $db.bookmarks,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return f(composer);
+  }
 }
 
 class $$UsersTableTableManager
@@ -12871,6 +13425,7 @@ class $$UsersTableTableManager
             bool annotationCommentsRefs,
             bool groupPostsRefs,
             bool activitiesRefs,
+            bool bookmarksRefs,
           })
         > {
   $$UsersTableTableManager(_$AppDatabase db, $UsersTable table)
@@ -12939,6 +13494,7 @@ class $$UsersTableTableManager
                 annotationCommentsRefs = false,
                 groupPostsRefs = false,
                 activitiesRefs = false,
+                bookmarksRefs = false,
               }) {
                 return PrefetchHooks(
                   db: db,
@@ -12952,6 +13508,7 @@ class $$UsersTableTableManager
                     if (annotationCommentsRefs) db.annotationComments,
                     if (groupPostsRefs) db.groupPosts,
                     if (activitiesRefs) db.activities,
+                    if (bookmarksRefs) db.bookmarks,
                   ],
                   addJoins: null,
                   getPrefetchedDataCallback: (items) async {
@@ -13132,6 +13689,26 @@ class $$UsersTableTableManager
                           referencedColumn: 'actor_id',
                           typedResults: items,
                         ),
+                      if (bookmarksRefs)
+                        await $_getPrefetchedDataByColumns<
+                          User,
+                          $UsersTable,
+                          Bookmark,
+                          $BookmarksTable
+                        >(
+                          currentTable: table,
+                          referencedTable: $$UsersTableReferences
+                              ._bookmarksRefsTable(db),
+                          managerFromTypedResult: (p0) =>
+                              $$UsersTableReferences(
+                                db,
+                                table,
+                                p0,
+                              ).bookmarksRefs,
+                          currentColumn: 'id',
+                          referencedColumn: 'user_id',
+                          typedResults: items,
+                        ),
                     ];
                   },
                 );
@@ -13162,6 +13739,7 @@ typedef $$UsersTableProcessedTableManager =
         bool annotationCommentsRefs,
         bool groupPostsRefs,
         bool activitiesRefs,
+        bool bookmarksRefs,
       })
     >;
 typedef $$NotesTableCreateCompanionBuilder =
@@ -14016,6 +14594,24 @@ final class $$AttachmentsTableReferences
       manager.$state.copyWith(prefetchedData: cache),
     );
   }
+
+  static MultiTypedResultKey<$BookmarksTable, List<Bookmark>>
+  _bookmarksRefsTable(_$AppDatabase db) => MultiTypedResultKey.fromTable(
+    db.bookmarks,
+    aliasName: 'attachments__id__bookmarks__attachment_id',
+  );
+
+  $$BookmarksTableProcessedTableManager get bookmarksRefs {
+    final manager = $$BookmarksTableTableManager(
+      $_db,
+      $_db.bookmarks,
+    ).filter((f) => f.attachmentId.id.sqlEquals($_itemColumn<int>('id')!));
+
+    final cache = $_typedResult.readTableOrNull(_bookmarksRefsTable($_db));
+    return ProcessedTableManager(
+      manager.$state.copyWith(prefetchedData: cache),
+    );
+  }
 }
 
 class $$AttachmentsTableFilterComposer
@@ -14156,6 +14752,31 @@ class $$AttachmentsTableFilterComposer
           }) => $$ActivitiesTableFilterComposer(
             $db: $db,
             $table: $db.activities,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return f(composer);
+  }
+
+  Expression<bool> bookmarksRefs(
+    Expression<bool> Function($$BookmarksTableFilterComposer f) f,
+  ) {
+    final $$BookmarksTableFilterComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.id,
+      referencedTable: $db.bookmarks,
+      getReferencedColumn: (t) => t.attachmentId,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$BookmarksTableFilterComposer(
+            $db: $db,
+            $table: $db.bookmarks,
             $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
             joinBuilder: joinBuilder,
             $removeJoinBuilderFromRootComposer:
@@ -14373,6 +14994,31 @@ class $$AttachmentsTableAnnotationComposer
     );
     return f(composer);
   }
+
+  Expression<T> bookmarksRefs<T extends Object>(
+    Expression<T> Function($$BookmarksTableAnnotationComposer a) f,
+  ) {
+    final $$BookmarksTableAnnotationComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.id,
+      referencedTable: $db.bookmarks,
+      getReferencedColumn: (t) => t.attachmentId,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$BookmarksTableAnnotationComposer(
+            $db: $db,
+            $table: $db.bookmarks,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return f(composer);
+  }
 }
 
 class $$AttachmentsTableTableManager
@@ -14393,6 +15039,7 @@ class $$AttachmentsTableTableManager
             bool readingProgressRefs,
             bool annotationsRefs,
             bool activitiesRefs,
+            bool bookmarksRefs,
           })
         > {
   $$AttachmentsTableTableManager(_$AppDatabase db, $AttachmentsTable table)
@@ -14464,6 +15111,7 @@ class $$AttachmentsTableTableManager
                 readingProgressRefs = false,
                 annotationsRefs = false,
                 activitiesRefs = false,
+                bookmarksRefs = false,
               }) {
                 return PrefetchHooks(
                   db: db,
@@ -14471,6 +15119,7 @@ class $$AttachmentsTableTableManager
                     if (readingProgressRefs) db.readingProgress,
                     if (annotationsRefs) db.annotations,
                     if (activitiesRefs) db.activities,
+                    if (bookmarksRefs) db.bookmarks,
                   ],
                   addJoins:
                       <
@@ -14568,6 +15217,26 @@ class $$AttachmentsTableTableManager
                           referencedColumn: 'attachment_id',
                           typedResults: items,
                         ),
+                      if (bookmarksRefs)
+                        await $_getPrefetchedDataByColumns<
+                          Attachment,
+                          $AttachmentsTable,
+                          Bookmark,
+                          $BookmarksTable
+                        >(
+                          currentTable: table,
+                          referencedTable: $$AttachmentsTableReferences
+                              ._bookmarksRefsTable(db),
+                          managerFromTypedResult: (p0) =>
+                              $$AttachmentsTableReferences(
+                                db,
+                                table,
+                                p0,
+                              ).bookmarksRefs,
+                          currentColumn: 'id',
+                          referencedColumn: 'attachment_id',
+                          typedResults: items,
+                        ),
                     ];
                   },
                 );
@@ -14593,6 +15262,7 @@ typedef $$AttachmentsTableProcessedTableManager =
         bool readingProgressRefs,
         bool annotationsRefs,
         bool activitiesRefs,
+        bool bookmarksRefs,
       })
     >;
 typedef $$ReadingProgressTableCreateCompanionBuilder =
@@ -14600,6 +15270,8 @@ typedef $$ReadingProgressTableCreateCompanionBuilder =
       required int attachmentId,
       required int userId,
       Value<int> lastPage,
+      Value<String> zoomMode,
+      Value<double?> zoomPercent,
       Value<DateTime> updatedAt,
       Value<int> rowid,
     });
@@ -14608,6 +15280,8 @@ typedef $$ReadingProgressTableUpdateCompanionBuilder =
       Value<int> attachmentId,
       Value<int> userId,
       Value<int> lastPage,
+      Value<String> zoomMode,
+      Value<double?> zoomPercent,
       Value<DateTime> updatedAt,
       Value<int> rowid,
     });
@@ -14672,6 +15346,16 @@ class $$ReadingProgressTableFilterComposer
   });
   ColumnFilters<int> get lastPage => $composableBuilder(
     column: $table.lastPage,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get zoomMode => $composableBuilder(
+    column: $table.zoomMode,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get zoomPercent => $composableBuilder(
+    column: $table.zoomPercent,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -14741,6 +15425,16 @@ class $$ReadingProgressTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get zoomMode => $composableBuilder(
+    column: $table.zoomMode,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get zoomPercent => $composableBuilder(
+    column: $table.zoomPercent,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<DateTime> get updatedAt => $composableBuilder(
     column: $table.updatedAt,
     builder: (column) => ColumnOrderings(column),
@@ -14804,6 +15498,14 @@ class $$ReadingProgressTableAnnotationComposer
   });
   GeneratedColumn<int> get lastPage =>
       $composableBuilder(column: $table.lastPage, builder: (column) => column);
+
+  GeneratedColumn<String> get zoomMode =>
+      $composableBuilder(column: $table.zoomMode, builder: (column) => column);
+
+  GeneratedColumn<double> get zoomPercent => $composableBuilder(
+    column: $table.zoomPercent,
+    builder: (column) => column,
+  );
 
   GeneratedColumn<DateTime> get updatedAt =>
       $composableBuilder(column: $table.updatedAt, builder: (column) => column);
@@ -14888,12 +15590,16 @@ class $$ReadingProgressTableTableManager
                 Value<int> attachmentId = const Value.absent(),
                 Value<int> userId = const Value.absent(),
                 Value<int> lastPage = const Value.absent(),
+                Value<String> zoomMode = const Value.absent(),
+                Value<double?> zoomPercent = const Value.absent(),
                 Value<DateTime> updatedAt = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => ReadingProgressCompanion(
                 attachmentId: attachmentId,
                 userId: userId,
                 lastPage: lastPage,
+                zoomMode: zoomMode,
+                zoomPercent: zoomPercent,
                 updatedAt: updatedAt,
                 rowid: rowid,
               ),
@@ -14902,12 +15608,16 @@ class $$ReadingProgressTableTableManager
                 required int attachmentId,
                 required int userId,
                 Value<int> lastPage = const Value.absent(),
+                Value<String> zoomMode = const Value.absent(),
+                Value<double?> zoomPercent = const Value.absent(),
                 Value<DateTime> updatedAt = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => ReadingProgressCompanion.insert(
                 attachmentId: attachmentId,
                 userId: userId,
                 lastPage: lastPage,
+                zoomMode: zoomMode,
+                zoomPercent: zoomPercent,
                 updatedAt: updatedAt,
                 rowid: rowid,
               ),
@@ -19405,6 +20115,403 @@ typedef $$ActivitiesTableProcessedTableManager =
         bool attachmentId,
       })
     >;
+typedef $$BookmarksTableCreateCompanionBuilder =
+    BookmarksCompanion Function({
+      Value<int> id,
+      required int attachmentId,
+      required int userId,
+      required int page,
+      Value<DateTime> createdAt,
+    });
+typedef $$BookmarksTableUpdateCompanionBuilder =
+    BookmarksCompanion Function({
+      Value<int> id,
+      Value<int> attachmentId,
+      Value<int> userId,
+      Value<int> page,
+      Value<DateTime> createdAt,
+    });
+
+final class $$BookmarksTableReferences
+    extends BaseReferences<_$AppDatabase, $BookmarksTable, Bookmark> {
+  $$BookmarksTableReferences(super.$_db, super.$_table, super.$_typedResult);
+
+  static $AttachmentsTable _attachmentIdTable(_$AppDatabase db) =>
+      db.attachments.createAlias('bookmarks__attachment_id__attachments__id');
+
+  $$AttachmentsTableProcessedTableManager get attachmentId {
+    final $_column = $_itemColumn<int>('attachment_id')!;
+
+    final manager = $$AttachmentsTableTableManager(
+      $_db,
+      $_db.attachments,
+    ).filter((f) => f.id.sqlEquals($_column));
+    final item = $_typedResult.readTableOrNull(_attachmentIdTable($_db));
+    if (item == null) return manager;
+    return ProcessedTableManager(
+      manager.$state.copyWith(prefetchedData: [item]),
+    );
+  }
+
+  static $UsersTable _userIdTable(_$AppDatabase db) =>
+      db.users.createAlias('bookmarks__user_id__users__id');
+
+  $$UsersTableProcessedTableManager get userId {
+    final $_column = $_itemColumn<int>('user_id')!;
+
+    final manager = $$UsersTableTableManager(
+      $_db,
+      $_db.users,
+    ).filter((f) => f.id.sqlEquals($_column));
+    final item = $_typedResult.readTableOrNull(_userIdTable($_db));
+    if (item == null) return manager;
+    return ProcessedTableManager(
+      manager.$state.copyWith(prefetchedData: [item]),
+    );
+  }
+}
+
+class $$BookmarksTableFilterComposer
+    extends Composer<_$AppDatabase, $BookmarksTable> {
+  $$BookmarksTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<int> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get page => $composableBuilder(
+    column: $table.page,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get createdAt => $composableBuilder(
+    column: $table.createdAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  $$AttachmentsTableFilterComposer get attachmentId {
+    final $$AttachmentsTableFilterComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.attachmentId,
+      referencedTable: $db.attachments,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$AttachmentsTableFilterComposer(
+            $db: $db,
+            $table: $db.attachments,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
+
+  $$UsersTableFilterComposer get userId {
+    final $$UsersTableFilterComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.userId,
+      referencedTable: $db.users,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$UsersTableFilterComposer(
+            $db: $db,
+            $table: $db.users,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
+}
+
+class $$BookmarksTableOrderingComposer
+    extends Composer<_$AppDatabase, $BookmarksTable> {
+  $$BookmarksTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<int> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get page => $composableBuilder(
+    column: $table.page,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<DateTime> get createdAt => $composableBuilder(
+    column: $table.createdAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  $$AttachmentsTableOrderingComposer get attachmentId {
+    final $$AttachmentsTableOrderingComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.attachmentId,
+      referencedTable: $db.attachments,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$AttachmentsTableOrderingComposer(
+            $db: $db,
+            $table: $db.attachments,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
+
+  $$UsersTableOrderingComposer get userId {
+    final $$UsersTableOrderingComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.userId,
+      referencedTable: $db.users,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$UsersTableOrderingComposer(
+            $db: $db,
+            $table: $db.users,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
+}
+
+class $$BookmarksTableAnnotationComposer
+    extends Composer<_$AppDatabase, $BookmarksTable> {
+  $$BookmarksTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<int> get id =>
+      $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<int> get page =>
+      $composableBuilder(column: $table.page, builder: (column) => column);
+
+  GeneratedColumn<DateTime> get createdAt =>
+      $composableBuilder(column: $table.createdAt, builder: (column) => column);
+
+  $$AttachmentsTableAnnotationComposer get attachmentId {
+    final $$AttachmentsTableAnnotationComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.attachmentId,
+      referencedTable: $db.attachments,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$AttachmentsTableAnnotationComposer(
+            $db: $db,
+            $table: $db.attachments,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
+
+  $$UsersTableAnnotationComposer get userId {
+    final $$UsersTableAnnotationComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.userId,
+      referencedTable: $db.users,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$UsersTableAnnotationComposer(
+            $db: $db,
+            $table: $db.users,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
+}
+
+class $$BookmarksTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $BookmarksTable,
+          Bookmark,
+          $$BookmarksTableFilterComposer,
+          $$BookmarksTableOrderingComposer,
+          $$BookmarksTableAnnotationComposer,
+          $$BookmarksTableCreateCompanionBuilder,
+          $$BookmarksTableUpdateCompanionBuilder,
+          (Bookmark, $$BookmarksTableReferences),
+          Bookmark,
+          PrefetchHooks Function({bool attachmentId, bool userId})
+        > {
+  $$BookmarksTableTableManager(_$AppDatabase db, $BookmarksTable table)
+    : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$BookmarksTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$BookmarksTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$BookmarksTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<int> id = const Value.absent(),
+                Value<int> attachmentId = const Value.absent(),
+                Value<int> userId = const Value.absent(),
+                Value<int> page = const Value.absent(),
+                Value<DateTime> createdAt = const Value.absent(),
+              }) => BookmarksCompanion(
+                id: id,
+                attachmentId: attachmentId,
+                userId: userId,
+                page: page,
+                createdAt: createdAt,
+              ),
+          createCompanionCallback:
+              ({
+                Value<int> id = const Value.absent(),
+                required int attachmentId,
+                required int userId,
+                required int page,
+                Value<DateTime> createdAt = const Value.absent(),
+              }) => BookmarksCompanion.insert(
+                id: id,
+                attachmentId: attachmentId,
+                userId: userId,
+                page: page,
+                createdAt: createdAt,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<$BookmarksTable, Bookmark>(table),
+                  $$BookmarksTableReferences(db, table, e),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: ({attachmentId = false, userId = false}) {
+            return PrefetchHooks(
+              db: db,
+              explicitlyWatchedTables: [],
+              addJoins:
+                  <
+                    T extends TableManagerState<
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic
+                    >
+                  >(state) {
+                    if (attachmentId) {
+                      state =
+                          state.withJoin(
+                                currentTable: table,
+                                currentColumn: table.attachmentId,
+                                referencedTable: $$BookmarksTableReferences
+                                    ._attachmentIdTable(db),
+                                referencedColumn: $$BookmarksTableReferences
+                                    ._attachmentIdTable(db)
+                                    .id,
+                              )
+                              as T;
+                    }
+                    if (userId) {
+                      state =
+                          state.withJoin(
+                                currentTable: table,
+                                currentColumn: table.userId,
+                                referencedTable: $$BookmarksTableReferences
+                                    ._userIdTable(db),
+                                referencedColumn: $$BookmarksTableReferences
+                                    ._userIdTable(db)
+                                    .id,
+                              )
+                              as T;
+                    }
+
+                    return state;
+                  },
+              getPrefetchedDataCallback: (items) async {
+                return [];
+              },
+            );
+          },
+        ),
+      );
+}
+
+typedef $$BookmarksTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $BookmarksTable,
+      Bookmark,
+      $$BookmarksTableFilterComposer,
+      $$BookmarksTableOrderingComposer,
+      $$BookmarksTableAnnotationComposer,
+      $$BookmarksTableCreateCompanionBuilder,
+      $$BookmarksTableUpdateCompanionBuilder,
+      (Bookmark, $$BookmarksTableReferences),
+      Bookmark,
+      PrefetchHooks Function({bool attachmentId, bool userId})
+    >;
 
 class $AppDatabaseManager {
   final _$AppDatabase _db;
@@ -19448,4 +20555,6 @@ class $AppDatabaseManager {
       $$GroupPostsTableTableManager(_db, _db.groupPosts);
   $$ActivitiesTableTableManager get activities =>
       $$ActivitiesTableTableManager(_db, _db.activities);
+  $$BookmarksTableTableManager get bookmarks =>
+      $$BookmarksTableTableManager(_db, _db.bookmarks);
 }

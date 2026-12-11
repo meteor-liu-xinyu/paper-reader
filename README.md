@@ -13,8 +13,8 @@
 | 文献管理 | 条目 CRUD、多级集合、标签、作者、三态阅读状态、纯文本笔记、软删除与回收站 |
 | 检索 | 组合筛选（状态 / 年份 / 集合子树 / 标签 / 作者）+ FTS5 全文检索（中文 bigram） |
 | 导入 | DOI（CrossRef + Unpaywall）、arXiv 检索、本地 PDF；在线来源**先查询、挑选后导入**，导入时默认连同开放获取 PDF 一起落盘 |
-| 阅读 | 全屏沉浸（点按切工具栏）、缩放面板（100% / 200% 预设，滑块 100–400%）、捏合 / 双击缩放、续读、按用户阅读进度、滑块翻页与页码跳转、目录跳转、文档内搜索（命中高亮）、夜间反色 |
-| 标注 | 自由选区高亮（4 色）、批注与回复、PDF 坐标锚点 + SHA-256 去重、点高亮弹出批注、右侧页边常驻批注条（只列有文字的批注、按行高贴排、可关）、有批注处不填色只画行底细线（不遮字）、标注列表按页分组 |
+| 阅读 | 全屏沉浸（点按切工具栏）、缩放面板（100% / 200% 预设，滑块 100–400%）、捏合 / 双击缩放、铺满正文列、续读、按用户阅读进度、滑块翻页与页码跳转、目录跳转、文档内搜索（命中高亮）、**PDF 内外链接点击**（引用跳页 / DOI 开浏览器）、**阅读常亮**、**按篇记忆阅读姿态**、**页书签**、夜间反色 |
+| 标注 | 自由选区高亮（4 色）、批注与回复、PDF 坐标锚点 + SHA-256 去重、点高亮弹出批注、右侧页边常驻批注条（只列有文字的批注、按行高贴排、可关）、有批注处不填色只画行底细线（不遮字）、标注列表按页分组、**选中文字复制 / 复制引用 / 搜词**、**导出 Markdown（含回复）** |
 | 协作 | 共读小组（邀请码 / owner·editor·reader 角色）、论文共享、活动流、共读者进度面板；权限由数据库触发器兜底 |
 | 讨论 | 组内消息流，**与论文无关**：空组也能用，开题、分工、结论随手记；任意成员可发言，只能删自己的；随小组协作同步 |
 | 局域网协作 | 组主一键把小组开放到同一 Wi-Fi；成员用地址 + 邀请码加入，立即拥有该组的论文、PDF 与标注。只交换本组内容，私人文献不出本机；加入后内容自动双向流传，界面上没有“同步”这个动作 |
@@ -26,7 +26,7 @@
 ```bash
 flutter pub get
 dart run build_runner build        # 生成 Drift 代码
-flutter test                       # 176 个用例
+flutter test                       # 186 个用例
 flutter run -d <device>
 ```
 
@@ -140,7 +140,7 @@ lib/
     pipeline.dart              统一管道：取全文 → 解析归并 → 分块事务 → 四态摘要
     rate_limiter.dart          串行节流 + Retry-After + 指数退避
   ui/                        页面与组件（含阅读器标注、小组页、身份/活动卡）
-test/                        数据库、迁移、标注、协作、局域网协作、管道、导入预览、文本、限流、附件测试（176 例）
+test/                        数据库、迁移、标注、协作、局域网协作、管道、导入预览、文本、限流、附件测试（186 例）
 tool/seed_pdfium.sh          PDFium 二进制预置
 tool/make_icons.py           应用图标生成（Android mipmap + 自适应图标前景 + iOS 全套）
 tool/app_icon_1024.png       图标母版预览
@@ -151,9 +151,9 @@ tool/app_icon_1024.png       图标母版预览
 
 ## 数据库设计要点
 
-**20 张表**：`items` `authors` `item_authors` `tags` `item_tags` `collections`
+**21 张表**：`items` `authors` `item_authors` `tags` `item_tags` `collections`
 `item_collections` `notes` `item_sources` `attachments` `reading_progress` `import_runs`
-`users` `reading_groups` `group_members` `group_items` `annotations` `annotation_comments` `activities` `group_posts`
+`users` `reading_groups` `group_members` `group_items` `annotations` `annotation_comments` `activities` `group_posts` `bookmarks`
 
 几个刻意的设计：
 
@@ -164,6 +164,8 @@ tool/app_icon_1024.png       图标母版预览
    强制非空会让用户卡在"必须先建条目"。孤儿 PDF 是合法状态。
 3. **`reading_progress` 与附件行分离**。附件行导入后基本不可变，进度行每次翻页都可能写，
    冷热分离避免高频更新造成行变长与页分裂；多人共读后主键为 `(attachment_id, user_id)`，每人一行。
+   该行还记着上次的阅读姿态（`zoom_mode` / `zoom_percent`），下次打开同一篇直接恢复；
+   `bookmarks` 只存"附件 + 页"，不依赖文本层，扫描件也能用，且不参与局域网同步（私人数据）。
 4. **三层删除语义**。条目软删（`deleted_at`）、附件行软删但文件保留、删除集合只解除关联。
    物理文件统一在"彻底删除"时清理 —— 先删行、再删文件，反序会产生悬空引用。
    标注与成员关系同样只打墓碑不物理删，给局域网同步层留追删依据。

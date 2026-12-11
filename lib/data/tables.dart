@@ -144,10 +144,33 @@ class ReadingProgress extends Table {
   IntColumn get userId =>
       integer().references(Users, #id, onDelete: KeyAction.cascade)();
   IntColumn get lastPage => integer().withDefault(const Constant(1))();
+
+  /// 上次的阅读姿态：`page`（页宽 100%）、`column`（铺满正文列）、
+  /// `manual`（用户手选倍率）。下次打开同一附件时恢复，省得每篇都重新调。
+  TextColumn get zoomMode =>
+      text().withDefault(const Constant('page')).customConstraint(
+          "NOT NULL DEFAULT 'page' CHECK (zoom_mode IN ('page','column','manual'))")();
+
+  /// `manual` 模式下的倍率（以页宽为 100%，100–400）。其它模式为 NULL。
+  RealColumn get zoomPercent => real().nullable()();
+
   DateTimeColumn get updatedAt => dateTime().clientDefault(DateTime.now)();
 
   @override
   Set<Column> get primaryKey => {attachmentId, userId};
+}
+
+/// 页书签：只与"附件 + 页"有关，不依赖文本层（扫描件也能用）。
+///
+/// 私人数据、不参与局域网同步：同一篇论文组内共享时，每个人有自己的书签。
+class Bookmarks extends Table {
+  IntColumn get id => integer().autoIncrement()();
+  IntColumn get attachmentId =>
+      integer().references(Attachments, #id, onDelete: KeyAction.cascade)();
+  IntColumn get userId =>
+      integer().references(Users, #id, onDelete: KeyAction.cascade)();
+  IntColumn get page => integer().customConstraint('NOT NULL CHECK (page >= 1)')();
+  DateTimeColumn get createdAt => dateTime().clientDefault(DateTime.now)();
 }
 
 /// 用户。单机阶段只有一行（id = 1），为局域网协作预留身份与归属。

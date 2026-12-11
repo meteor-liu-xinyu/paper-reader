@@ -451,19 +451,62 @@ extension LibraryMutations on AppDatabase {
         .go();
   }
 
+  // ---------------------------------------------------------------- 书签
+
+  /// 给某一页加书签。同一用户同一页重复添加是幂等的（唯一索引兜底）。
+  Future<void> addBookmark({
+    required int attachmentId,
+    required int page,
+    int userId = kLocalUserId,
+  }) async {
+    await into(bookmarks).insert(
+      BookmarksCompanion.insert(
+        attachmentId: attachmentId,
+        userId: userId,
+        page: page,
+      ),
+      mode: InsertMode.insertOrIgnore,
+    );
+  }
+
+  Future<void> removeBookmark({
+    required int attachmentId,
+    required int page,
+    int userId = kLocalUserId,
+  }) async {
+    await (delete(bookmarks)
+          ..where((t) =>
+              t.attachmentId.equals(attachmentId) &
+              t.userId.equals(userId) &
+              t.page.equals(page)))
+        .go();
+  }
+
   /// 阅读进度写入。翻页是高频事件，调用方需防抖（见阅读器实现）。
   /// 多人共读时同一附件每人一行，主键为 (attachment_id, user_id)。
+  ///
+  /// [zoomMode] / [zoomPercent] 记录"上次读到什么姿态"，下次打开恢复；
+  /// 传 null 表示不改（其它调用方只关心页码时不会被覆盖）。
   Future<void> saveReadingProgress(int attachmentId, int page,
-      {int userId = kLocalUserId}) async {
+      {int userId = kLocalUserId,
+      String? zoomMode,
+      double? zoomPercent}) async {
     await into(readingProgress).insert(
       ReadingProgressCompanion.insert(
         attachmentId: attachmentId,
         userId: userId,
         lastPage: Value(page),
+        zoomMode: Value(zoomMode ?? 'page'),
+        zoomPercent: Value(zoomPercent),
       ),
       onConflict: DoUpdate(
         (old) => ReadingProgressCompanion(
           lastPage: Value(page),
+          zoomMode:
+              zoomMode == null ? const Value.absent() : Value(zoomMode),
+          zoomPercent: zoomPercent == null
+              ? const Value.absent()
+              : Value(zoomPercent),
           updatedAt: Value(DateTime.now()),
         ),
         target: [readingProgress.attachmentId, readingProgress.userId],

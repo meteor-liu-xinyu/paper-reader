@@ -19,7 +19,7 @@ void main() {
   tearDown(() async => db.close());
 
   group('结构', () {
-    test('19 张表、视图、FTS 与权限触发器均已创建', () async {
+    test('21 张表、视图、FTS 与权限触发器均已创建', () async {
       final check = await db.selfCheck();
       expect(check.tables, containsAll(<String>[
         'items',
@@ -41,6 +41,8 @@ void main() {
         'annotations',
         'annotation_comments',
         'activities',
+        'group_posts',
+        'bookmarks',
       ]));
       expect(check.triggers, containsAll(<String>[
         'items_fts_ai',
@@ -54,6 +56,7 @@ void main() {
       expect(check.indexes, contains('idx_collections_parent_name'));
       expect(check.indexes, contains('idx_items_status_added'));
       expect(check.indexes, contains('ux_annotation_anchor'));
+      expect(check.indexes, contains('ux_bookmarks_page'));
     });
 
     test('本机用户在创库时已播种', () async {
