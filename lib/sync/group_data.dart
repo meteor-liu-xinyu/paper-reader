@@ -8,7 +8,7 @@
 /// 三个方向各有不同的规则：
 /// - [dumpGroupData]：主机侧的完整组视图；
 /// - [dumpMineData]：成员侧只导出"自己的写"，避免把收到的行推回去覆盖别人；
-/// - [applyGroupData]：接收端按提交者身份逐个校验，挡住伪造与越权写入。
+/// - [applyGroupData]：接收端按提交者身份与角色逐个校验，挡住伪造与越权写入。
 library;
 
 import 'dart:convert';
@@ -115,8 +115,14 @@ Future<Map<String, List<Map<String, Object?>>>> dumpGroupData(
   final queries = <String, (String, int)>{
     // 成员、标注作者、活动发起人、共享者、讨论发言人都可能是"已退出但留有
     // 痕迹"的人，少了他们的行，界面上的名字会变成空白。
+    //
+    // 列白名单：**不下发 `client_uuid`**。它是设备身份凭据，主机端
+    // `_authenticate` 只凭这一列认定"请求来自哪台设备"；一旦随快照泄露，
+    // 任一成员都能用它冒充别人提交写操作。成员端只需要显示名、头像与
+    // 时间戳，`id` 才是跨端引用用的键。
     'users': (
-      'SELECT * FROM users WHERE id IN ('
+      'SELECT id, display_name, name_norm, avatar_color, created_at, deleted_at '
+          'FROM users WHERE id IN ('
           'SELECT user_id FROM group_members WHERE group_id = ? '
           'UNION SELECT user_id FROM annotations WHERE group_id = ? '
           'UNION SELECT actor_id FROM activities WHERE group_id = ? '
@@ -144,7 +150,15 @@ Future<Map<String, List<Map<String, Object?>>>> dumpGroupData(
       1
     ),
     'item_tags': ('SELECT * FROM item_tags WHERE item_id IN ($itemIds)', 1),
-    'reading_groups': ('SELECT * FROM reading_groups WHERE id = ?', 1),
+    // 列白名单：**不下发 `invite_code`**。邀请码即准入凭证，成员加入时
+    // 已经用过，之后没有任何场景需要它；下发只会让"一个成员"变成"一条
+    // 新的邀请入口"。成员端首次落库时这一列由 apply 侧补占位值
+    // （见 [_insertDefaults]），已有行原样保留。
+    'reading_groups': (
+      'SELECT id, name, owner_id, created_at, archived_at '
+          'FROM reading_groups WHERE id = ?',
+      1
+    ),
     'group_members': ('SELECT * FROM group_members WHERE group_id = ?', 1),
     'group_items': ('SELECT * FROM group_items WHERE group_id = ?', 1),
     'annotations': ('SELECT * FROM annotations WHERE group_id = ?', 1),
@@ -207,7 +221,14 @@ Future<Map<String, List<Map<String, Object?>>>> dumpMineData(
       '(SELECT item_id FROM group_items WHERE group_id = ?)';
 
   final data = <String, List<Map<String, Object?>>>{
-    'users': await rows('SELECT * FROM users WHERE id = ?', [me]),
+    // 自己的身份行也不带 client_uuid：主机在报到时已经存下这个凭据，
+    // 之后同步不需要它；带上则等于让成员能改写主机侧的设备标识
+    // （唯一索引只挡住撞车，挡不住"先占坑再自认"）。
+    'users': await rows(
+      'SELECT id, display_name, name_norm, avatar_color, created_at, deleted_at '
+      'FROM users WHERE id = ?',
+      [me],
+    ),
     'authors': await rows(
       'SELECT * FROM authors WHERE id IN ('
       'SELECT author_id FROM item_authors WHERE item_id IN ($myItems))',
@@ -274,13 +295,21 @@ Future<Map<String, List<Map<String, Object?>>>> dumpMineData(
 /// `actorId` 非空时进入"成员提交"模式：只有属于该组、且署名是提交者本人的行
 /// 才会落库。主机的组信息与成员关系一律拒绝——那是主机的权威，成员只能读。
 /// 单行失败只跳过该行，不中断整批：一条约束冲突不该让整轮协作白跑。
+///
+/// [actorRole] 是提交者在组里的角色（由主机鉴权时查出）。归属校验之外还要
+/// 过角色校验：`reader` 只允许写"自己的行"（身份、进度、讨论、回复），
+/// 共享内容（论文、附件、标注、活动、组结构）一律拒绝。传 null 表示
+/// "主机应用自己的快照"或调用方不掌握角色，保持历史行为——**只有主机应用
+/// 成员提交时才有必要传角色**，成员应用主机快照走的是非校验路径。
 Future<GroupApplyResult> applyGroupData(
   AppDatabase db,
   Map<String, dynamic> payload, {
   required int groupId,
   int? actorId,
+  String? actorRole,
 }) async {
   final verifying = actorId != null;
+  final readOnlyActor = actorRole == 'reader';
 
   final allowedItems = <int>{};
   final allowedAnnotations = <int>{};
@@ -309,6 +338,10 @@ Future<GroupApplyResult> applyGroupData(
       for (final raw in payload['annotations'] as List) {
         if (raw is! Map) continue;
         if (raw['group_id'] != groupId || raw['user_id'] != actorId) continue;
+        // reader 的标注行会被下面的角色校验拒掉，不能让它们顺手把
+        // "可回复范围"扩到本组之外（回复本身仍有外键兜底，但少一条
+        // 通往别人的标注的路径总归更好）。
+        if (readOnlyActor) continue;
         final id = raw['id'];
         if (id is int) allowedAnnotations.add(id);
       }
@@ -339,6 +372,25 @@ Future<GroupApplyResult> applyGroupData(
 
   bool allowRow(String table, Map<String, Object?> row) {
     if (!verifying) return true;
+    // reader 只读（共享内容）。例外只有四类"自己的行"：身份、进度、
+    // 讨论、回复——讨论区对读者开放是产品语义（见 postGroupMessage）。
+    // 其余表落回 false，不必逐个列举：漏写一项就是越权写入。
+    if (readOnlyActor) {
+      switch (table) {
+        case 'users':
+          return row['id'] == actorId;
+        case 'reading_progress':
+          return row['user_id'] == actorId &&
+              allowedAttachments.contains(row['attachment_id']);
+        case 'group_posts':
+          return row['group_id'] == groupId && row['user_id'] == actorId;
+        case 'annotation_comments':
+          return row['user_id'] == actorId &&
+              allowedAnnotations.contains(row['annotation_id']);
+        default:
+          return false;
+      }
+    }
     switch (table) {
       case 'users':
         return row['id'] == actorId;
@@ -395,6 +447,13 @@ Future<GroupApplyResult> applyGroupData(
     for (final raw in rows) {
       if (raw is! Map) continue;
       // 只保留本地真实存在的列：对端 schema 更新时忽略多出来的列。
+      //
+      // 反向规则同样重要：**快照里没有的列一律不写**。`_upsert` 的
+      // `DO UPDATE` 只覆盖 payload 里出现的列，所以被 [dumpGroupData]
+      // 白名单排除的 `users.client_uuid` / `reading_groups.invite_code`
+      // 不会被"缺列更新"清成 NULL——那正是本机身份与邀请码的来源。
+      // 只有新行插入时缺列才需要兜底：NOT NULL 的 `invite_code` 由
+      // [_insertDefaults] 补一个占位值。
       final row = <String, Object?>{};
       for (final entry in raw.entries) {
         final key = entry.key.toString();
@@ -452,18 +511,24 @@ Future<Set<String>> _columnsOf(AppDatabase db, String table) async {
 }
 
 /// 按主键 upsert 一行。[kInsertOnlyTables] 里的表退化为 `DO NOTHING`。
+///
+/// 插入列 = payload 里出现的列 + [_insertDefaults] 补的 NOT NULL 占位列。
+/// 占位列**不参与** `DO UPDATE SET`：它们只解决"新行插不进去"，绝不覆盖
+/// 本机已有值（否则每轮同步都会把本机邀请码改写成占位码）。
 Future<void> _upsert(
   AppDatabase db,
   String table,
   List<String> pk,
   Map<String, Object?> row,
 ) async {
-  final names = row.keys.toList();
+  final fillers = _insertDefaults(table, row);
+  final values = <String, Object?>{...fillers, ...row};
+  final names = values.keys.toList();
   final insertOnly = kInsertOnlyTables.contains(table);
   final updates = insertOnly
       ? ''
       : names
-          .where((c) => !pk.contains(c))
+          .where((c) => !pk.contains(c) && !fillers.containsKey(c))
           .map((c) => '$c = excluded.$c')
           .join(', ');
   final placeholders = List.filled(names.length, '?').join(', ');
@@ -474,8 +539,21 @@ Future<void> _upsert(
       : 'INSERT INTO $table (${names.join(', ')}) VALUES ($placeholders) '
           'ON CONFLICT($conflict) DO UPDATE SET $updates';
   await db.customStatement(sql, [
-    for (final name in names) _toSqlValue(row[name]),
+    for (final name in names) _toSqlValue(values[name]),
   ]);
+}
+
+/// 快照白名单省略掉的 NOT NULL 列，插入新行时的占位值。
+///
+/// 目前只有 `reading_groups.invite_code`：真正邀请码是主机的准入凭证，
+/// 不下发给成员；但列上有 NOT NULL + UNIQUE，成员端首次落库必须给值。
+/// 占位码以 `SYNC-` 开头，与真实的 6 位邀请码（无歧义字母表）一眼可分，
+/// 也不参与任何认证——`_authenticate` 只读主机本地 `reading_groups`。
+Map<String, Object?> _insertDefaults(String table, Map<String, Object?> row) {
+  if (table == 'reading_groups' && !row.containsKey('invite_code')) {
+    return {'invite_code': 'SYNC-${row['id']}'};
+  }
+  return const {};
 }
 
 /// 给撞了唯一索引的用户行找一个可用名字。

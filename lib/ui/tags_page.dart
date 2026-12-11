@@ -59,7 +59,36 @@ class TagsPage extends ConsumerWidget {
                           );
                           if (name != null) await db.renameTag(tag.id, name);
                         } else if (value == 'delete') {
-                          await db.deleteTag(tag.id);
+                          // 删除标签会级联解除全部论文关联且不可撤销，
+                          // 必须二次确认（集合删除有确认，这里之前没有）。
+                          final ok = await showDialog<bool>(
+                            context: context,
+                            builder: (dialogContext) => AlertDialog(
+                              title: const Text('删除标签？'),
+                              content: Text(tag.count > 0
+                                  ? '「${tag.name}」会从 ${tag.count} 篇文献上移除，此操作无法撤销。'
+                                  : '删除标签「${tag.name}」？'),
+                              actions: [
+                                TextButton(
+                                  onPressed: () =>
+                                      Navigator.pop(dialogContext, false),
+                                  child: const Text('取消'),
+                                ),
+                                FilledButton(
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor:
+                                        Theme.of(context).colorScheme.error,
+                                    foregroundColor:
+                                        Theme.of(context).colorScheme.onError,
+                                  ),
+                                  onPressed: () =>
+                                      Navigator.pop(dialogContext, true),
+                                  child: const Text('删除'),
+                                ),
+                              ],
+                            ),
+                          );
+                          if (ok == true) await db.deleteTag(tag.id);
                         }
                         ref.read(dbRevisionProvider.notifier).bump();
                       },

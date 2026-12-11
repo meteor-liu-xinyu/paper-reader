@@ -143,6 +143,52 @@ void main() {
           '%PDF-1.7');
     });
 
+    test('快照不携带设备凭据与邀请码，成员端落库不失败也不清空本机行', () async {
+      final seed = await seedHost();
+      final (_, base) = await startHost();
+      final client = GroupPeer(db: peer, store: storePeer);
+      final join = await client.join(base, code: seed.code, displayName: '同学');
+
+      final snapshot = await dumpGroupData(host, seed.groupId);
+      expect(snapshot['users'], isNotEmpty);
+      expect(
+          snapshot['users']!.any((u) => u.containsKey('client_uuid')), isFalse,
+          reason: 'client_uuid 是主机认证用的设备凭据，不能随快照下发');
+      expect(snapshot['reading_groups'], hasLength(1));
+      expect(snapshot['reading_groups']!.single.containsKey('invite_code'),
+          isFalse,
+          reason: '邀请码是准入凭证，成员端没有任何场景需要它');
+
+      // 成员端：快照里缺 client_uuid 列，`DO UPDATE` 只覆盖 payload 里
+      // 出现的列，因此本机身份行上的 uuid 必须原样保留（清掉的话下一轮
+      // 请求就认不出自己了）。
+      final mine = await peer.customSelect(
+        'SELECT client_uuid, display_name FROM users WHERE id = ?',
+        variables: [Variable<int>(join.userId)],
+      ).getSingle();
+      expect(mine.data['client_uuid'], isNotNull,
+          reason: '本机设备标识不能被快照的清空更新抹掉');
+      expect(mine.data['display_name'], '同学');
+
+      // 第二轮快照：reading_groups 缺 invite_code 既不能触发 NOT NULL
+      // 插库失败，也不能把本机已有的值清成 NULL（apply 侧插占位、更新不碰它）。
+      final round = await client.roundTrip(linkOf(base, seed.groupId, seed.code));
+      expect(round.warnings.where((w) => w.contains('invite_code')), isEmpty);
+      final groupRow = await peer.customSelect(
+        'SELECT invite_code FROM reading_groups WHERE id = ?',
+        variables: [Variable<int>(seed.groupId)],
+      ).getSingle();
+      expect(groupRow.data['invite_code'], isNotEmpty);
+
+      // 成员推上来的 users 行同样不带 client_uuid：主机侧的设备凭据
+      // 只能由报到写入，不能被日常同步改写。
+      final hostRow = await host.customSelect(
+        'SELECT client_uuid FROM users WHERE id = ?',
+        variables: [Variable<int>(join.userId)],
+      ).getSingle();
+      expect(hostRow.data['client_uuid'], mine.data['client_uuid']);
+    });
+
     test('私人文献与私人标注不出本机', () async {
       final seed = await seedHost();
       final (_, base) = await startHost();
@@ -375,6 +421,291 @@ void main() {
         throwsA(isA<CollabException>()
             .having((e) => e.statusCode, 'statusCode', 401)),
       );
+    });
+
+    test('被移出后重新报到被 403 拒绝，墓碑不被邀请码清掉', () async {
+      final seed = await seedHost();
+      final (_, base) = await startHost();
+      final client = GroupPeer(db: peer, store: storePeer);
+      final join = await client.join(base, code: seed.code, displayName: '同学');
+
+      await host.revokeMember(seed.groupId, join.userId, 1);
+      final activitiesBefore = await host.select(host.activities).get();
+
+      await expectLater(
+        client.join(base, code: seed.code, displayName: '换个名字再来'),
+        throwsA(isA<CollabException>()
+            .having((e) => e.statusCode, 'statusCode', 403)
+            .having((e) => e.message, 'message', contains('移出'))),
+      );
+
+      // 没有复活：成员行仍是墓碑，角色不再被抬回 editor，也不产生新活动。
+      final member = (await host.select(host.groupMembers).get())
+          .firstWhere((m) => m.userId == join.userId);
+      expect(member.revokedAt, isNotNull);
+      final user = await (host.select(host.users)..where((t) => t.id.equals(join.userId)))
+          .getSingle();
+      expect(user.displayName, '同学', reason: '被拒的报到不该改主机上的用户行');
+      final activitiesAfter = await host.select(host.activities).get();
+      expect(activitiesAfter.length, activitiesBefore.length,
+          reason: '被拒的报到不记活动');
+    });
+  });
+
+  group('角色越权', () {
+    test('reader 提交的共享内容在应用层就被拒（不依赖数据库触发器）', () async {
+      final seed = await seedHost();
+      final (_, base) = await startHost();
+      final client = GroupPeer(db: peer, store: storePeer);
+      final join = await client.join(base, code: seed.code, displayName: '同学');
+
+      final result = await applyGroupData(
+        host,
+        {
+          'group_items': [
+            {
+              'group_id': seed.groupId,
+              'item_id': 9000001,
+              'shared_by': join.userId,
+            }
+          ],
+          'items': [
+            {'id': 9000001, 'title': '越权条目'},
+          ],
+          'attachments': [
+            {
+              'id': 9000001,
+              'item_id': 9000001,
+              'rel_path': 'pdf/zz/zz.pdf',
+              'sha256': 'zz',
+              'original_name': 'zz.pdf',
+              'byte_size': 8,
+            }
+          ],
+          'annotations': [
+            {
+              'id': 9000001,
+              'client_uuid': 'forged-reader-ann',
+              'attachment_id': seed.attachmentId,
+              'user_id': join.userId,
+              'group_id': seed.groupId,
+              'page': 1,
+              'quote': '越权标注',
+              'anchor_hash': 'x',
+              'rects_json': '[]',
+            }
+          ],
+        },
+        groupId: seed.groupId,
+        actorId: join.userId,
+        actorRole: 'reader',
+      );
+
+      expect(result.applied, 0, reason: 'reader 不能写任何共享内容');
+      expect(result.skipped, greaterThanOrEqualTo(4));
+      expect(await host.select(host.groupItems).get(), hasLength(1),
+          reason: '组里仍只有组主共享的那一篇');
+      expect((await host.select(host.items).get()).map((i) => i.id),
+          isNot(contains(9000001)));
+      expect((await host.select(host.annotations).get()).map((a) => a.quote),
+          isNot(contains('越权标注')));
+    });
+
+    test('reader 的端到端往返：共享被拒、讨论照常', () async {
+      final seed = await seedHost();
+      final (_, base) = await startHost();
+      final client = GroupPeer(db: peer, store: storePeer);
+      final join = await client.join(base, code: seed.code, displayName: '同学');
+
+      // 主机把成员降为 reader。成员端此刻仍以为自己是 editor（快照在
+      // 降级之前），所以本地共享会成功——越权拦截必须发生在主机应用侧。
+      expect(await host.setMemberRole(seed.groupId, join.userId, 'reader', 1),
+          isTrue);
+
+      final second = await peer.insertItem(title: '越权共享的论文');
+      await peer.insertAttachment(
+        relPath: 'pdf/ee/ee.pdf',
+        sha256: 'ee',
+        originalName: 'ee.pdf',
+        byteSize: 8,
+        pageCount: 2,
+        itemId: second,
+      );
+      expect(
+          await peer.shareItemToGroup(seed.groupId, second,
+              userId: join.userId),
+          isTrue,
+          reason: '本地校验只看本机副本；真正的边界在主机应用侧');
+
+      await client.roundTrip(linkOf(base, seed.groupId, seed.code));
+
+      expect(
+          (await host.select(host.groupItems).get()).any((g) => g.itemId == second),
+          isFalse,
+          reason: 'reader 不能共享论文');
+      expect((await host.select(host.items).get()).any((i) => i.title == '越权共享的论文'),
+          isFalse,
+          reason: '被共享的条目也不能跟着落库');
+      expect(
+          (await host.select(host.attachments).get())
+              .any((a) => a.relPath == 'pdf/ee/ee.pdf'),
+          isFalse);
+
+      // 讨论区对 reader 开放：角色校验不能连发言一起挡掉。
+      await peer.postGroupMessage(seed.groupId, 'reader 也能发言',
+          userId: join.userId);
+      // 阅读进度同样属于"自己的行"，reader 必须能上报。
+      await peer.saveReadingProgress(seed.attachmentId, 7, userId: join.userId);
+      await client.roundTrip(linkOf(base, seed.groupId, seed.code));
+      final posts = await host.select(host.groupPosts).get();
+      expect(posts.map((p) => p.body), contains('reader 也能发言'));
+      final progress = await host.select(host.readingProgress).get();
+      expect(
+          progress.any((p) =>
+              p.attachmentId == seed.attachmentId && p.userId == join.userId),
+          isTrue,
+          reason: 'reader 的阅读进度要能同步，越权过滤不能误伤自己的行');
+    });
+  });
+
+  group('请求防护', () {
+    /// 取本机身份行的设备标识（与 GroupPeer 内部读的是同一列）。
+    Future<String> deviceUuidOf(int userId) async {
+      final row = await peer.customSelect(
+        'SELECT client_uuid FROM users WHERE id = ?',
+        variables: [Variable<int>(userId)],
+      ).getSingle();
+      return row.data['client_uuid'] as String;
+    }
+
+    test('超过 2MB 的 JSON 请求体被 413 拒绝，不会被整段读进内存', () async {
+      final seed = await seedHost();
+      final (_, base) = await startHost();
+      final client = GroupPeer(db: peer, store: storePeer);
+      final join = await client.join(base, code: seed.code, displayName: '同学');
+      final uuid = await deviceUuidOf(join.userId);
+
+      final http = HttpClient();
+      try {
+        final request = await http.postUrl(base.replace(path: '/group/data'));
+        request.headers.set('x-collab-code', seed.code);
+        request.headers.set('x-collab-device', uuid);
+        request.headers.contentType =
+            ContentType('application', 'json', charset: 'utf-8');
+        // 3MB > 2MB 上限。
+        final payload = '{"tables":{"pad":"${'x' * (3 * 1024 * 1024)}"}}';
+        request.contentLength = payload.length;
+        request.write(payload);
+        final response = await request.close();
+        await response.drain<void>();
+        expect(response.statusCode, 413);
+      } finally {
+        http.close(force: true);
+      }
+    });
+
+    test('未声明长度的超大请求体同样会被中止（chunked）', () async {
+      final seed = await seedHost();
+      final (_, base) = await startHost();
+      final client = GroupPeer(db: peer, store: storePeer);
+      final join = await client.join(base, code: seed.code, displayName: '同学');
+      final uuid = await deviceUuidOf(join.userId);
+
+      final http = HttpClient();
+      int? status;
+      var aborted = false;
+      try {
+        final request = await http.postUrl(base.replace(path: '/group/data'));
+        request.headers.set('x-collab-code', seed.code);
+        request.headers.set('x-collab-device', uuid);
+        request.headers.contentType =
+            ContentType('application', 'json', charset: 'utf-8');
+        // 不设 contentLength：走 chunked，服务端没有声明值可查，只能
+        // 边读边计数，超限立刻中止。
+        request.write('{"tables":{"pad":"${'x' * (3 * 1024 * 1024)}"}}');
+        try {
+          final response = await request.close();
+          status = response.statusCode;
+          await response.drain<void>();
+        } on HttpException {
+          aborted = true;
+        } on SocketException {
+          aborted = true;
+        }
+      } finally {
+        http.close(force: true);
+      }
+      // 中止可能在响应送出前就断开连接（客户端看到 SocketException），
+      // 也可能先收到 413。两种都算挡住；唯一不能接受的是正常处理。
+      expect(status == 413 || aborted, isTrue,
+          reason: 'chunked 超大请求体必须在读满上限前被中止，实际 status=$status');
+      expect(status, isNot(HttpStatus.ok));
+    });
+
+    test('上传内容与附件登记大小不符时拒收，不落盘', () async {
+      final seed = await seedHost();
+      final (_, base) = await startHost();
+      final client = GroupPeer(db: peer, store: storePeer);
+      final join = await client.join(base, code: seed.code, displayName: '同学');
+      final uuid = await deviceUuidOf(join.userId);
+
+      // 一条组内附件行，但主机上还没有对应的文件（正常场景：主机的
+      // 那一侧也还没补齐 PDF）。
+      final second = await host.insertItem(title: '待补 PDF');
+      await host.insertAttachment(
+        relPath: 'pdf/ff/ff.pdf',
+        sha256: 'ff',
+        originalName: 'ff.pdf',
+        byteSize: 8,
+        pageCount: 2,
+        itemId: second,
+      );
+      await host.shareItemToGroup(seed.groupId, second);
+
+      final http = HttpClient();
+      try {
+        Future<int> upload(List<int> bytes) async {
+          final request = await http.postUrl(base.replace(
+              path: '/file', queryParameters: {'rel': 'pdf/ff/ff.pdf'}));
+          request.headers.set('x-collab-code', seed.code);
+          request.headers.set('x-collab-device', uuid);
+          request.contentLength = bytes.length;
+          request.add(bytes);
+          final response = await request.close();
+          await response.drain<void>();
+          return response.statusCode;
+        }
+
+        // contentLength = 9，登记值 = 8：声明值与登记值不符，拒收。
+        expect(await upload('%PDF-1.7X'.codeUnits), 400);
+        expect(await File('${rootHost.path}/pdf/ff/ff.pdf').exists(), isFalse,
+            reason: '大小不符的字节不能落盘');
+
+        // 与登记一致且魔数正确：接受。
+        expect(await upload('%PDF-1.7'.codeUnits), 200);
+        expect(await File('${rootHost.path}/pdf/ff/ff.pdf').exists(), isTrue);
+      } finally {
+        http.close(force: true);
+      }
+    });
+  });
+
+  group('网络错误分类', () {
+    test('连接被拒与超时给出不同的可操作信号', () async {
+      // 先占一个端口再关掉，得到一个确定没人监听的本地端口。
+      final socket = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final port = socket.port;
+      await socket.close();
+
+      final client = GroupPeer(db: peer, store: storePeer);
+      try {
+        await client.probe(Uri.parse('http://127.0.0.1:$port'));
+        fail('端口已关闭，探活应当失败');
+      } on CollabException catch (e) {
+        expect(e.failure, CollabFailure.refused,
+            reason: 'ECONNREFUSED 要能与超时区分，UI 才能提示改地址/开协作');
+        expect(e.message, contains('拒绝'));
+      }
     });
   });
 

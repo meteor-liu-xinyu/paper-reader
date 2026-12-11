@@ -170,20 +170,25 @@ extension LibraryMutations on AppDatabase {
     );
   }
 
-  Future<void> _replaceAuthors(int itemId, List<String> names) async {    await (delete(itemAuthors)..where((t) => t.itemId.equals(itemId))).go();
-    var position = 0;
-    final seen = <int>{};
-    for (final raw in names) {
-      final name = normalizePersonName(raw);
-      if (name.isEmpty) continue;
-      final authorId = await _ensureAuthor(name);
-      if (!seen.add(authorId)) continue;
-      await into(itemAuthors).insert(ItemAuthorsCompanion.insert(
-        itemId: itemId,
-        authorId: authorId,
-        position: position++,
-      ));
-    }
+  Future<void> _replaceAuthors(int itemId, List<String> names) async {
+    // 整表替换必须在一个事务里：先 DELETE 再逐条插入，中途并发写/进程被杀
+    // 会让条目丢掉全部作者。
+    await transaction(() async {
+      await (delete(itemAuthors)..where((t) => t.itemId.equals(itemId))).go();
+      var position = 0;
+      final seen = <int>{};
+      for (final raw in names) {
+        final name = normalizePersonName(raw);
+        if (name.isEmpty) continue;
+        final authorId = await _ensureAuthor(name);
+        if (!seen.add(authorId)) continue;
+        await into(itemAuthors).insert(ItemAuthorsCompanion.insert(
+          itemId: itemId,
+          authorId: authorId,
+          position: position++,
+        ));
+      }
+    });
   }
 
   Future<int> _ensureAuthor(String name) async {
@@ -191,10 +196,15 @@ extension LibraryMutations on AppDatabase {
     final existing = await (select(authors)..where((t) => t.nameNorm.equals(key)))
         .getSingleOrNull();
     if (existing != null) return existing.id;
-    return into(authors).insert(
+    await into(authors).insert(
       AuthorsCompanion.insert(name: name, nameNorm: key),
       mode: InsertMode.insertOrIgnore,
     );
+    // INSERT OR IGNORE 命中冲突时不更新 last_insert_rowid，返回值可能属于
+    // 上一条语句；这里回查一次拿到真正的主键（并发导入时会走到这个分支）。
+    final row = await (select(authors)..where((t) => t.nameNorm.equals(key)))
+        .getSingleOrNull();
+    return row!.id;
   }
 
   // ---------------------------------------------------------------- 整表替换
@@ -210,17 +220,20 @@ extension LibraryMutations on AppDatabase {
   // ---------------------------------------------------------------- 标签
 
   Future<void> _replaceTags(int itemId, List<String> names) async {
-    await (delete(itemTags)..where((t) => t.itemId.equals(itemId))).go();
-    final seen = <String>{};
-    for (final raw in names) {
-      final norm = normalizeText(raw);
-      if (norm.isEmpty || !seen.add(norm)) continue;
-      final tagId = await ensureTag(raw);
-      await into(itemTags).insert(
-        ItemTagsCompanion.insert(itemId: itemId, tagId: tagId),
-        mode: InsertMode.insertOrIgnore,
-      );
-    }
+    // 与作者同理：删除 + 重建必须原子，否则失败后标签全丢。
+    await transaction(() async {
+      await (delete(itemTags)..where((t) => t.itemId.equals(itemId))).go();
+      final seen = <String>{};
+      for (final raw in names) {
+        final norm = normalizeText(raw);
+        if (norm.isEmpty || !seen.add(norm)) continue;
+        final tagId = await ensureTag(raw);
+        await into(itemTags).insert(
+          ItemTagsCompanion.insert(itemId: itemId, tagId: tagId),
+          mode: InsertMode.insertOrIgnore,
+        );
+      }
+    });
   }
 
   Future<int> ensureTag(String rawName) async {
@@ -228,10 +241,14 @@ extension LibraryMutations on AppDatabase {
     final existing = await (select(tags)..where((t) => t.nameNorm.equals(norm)))
         .getSingleOrNull();
     if (existing != null) return existing.id;
-    return into(tags).insert(
+    await into(tags).insert(
       TagsCompanion.insert(name: rawName.trim(), nameNorm: norm),
       mode: InsertMode.insertOrIgnore,
     );
+    // 同 _ensureAuthor：IGNORE 命中时回查主键，避免拿到上一条语句的 rowid。
+    final row = await (select(tags)..where((t) => t.nameNorm.equals(norm)))
+        .getSingleOrNull();
+    return row!.id;
   }
 
   Future<void> addTagToItem(int itemId, String name) async {
@@ -380,13 +397,40 @@ extension LibraryMutations on AppDatabase {
   }
 
   /// 删除附件行，返回其相对路径交由文件层清理。
-  /// 阅读进度随行级联删除（外键 ON DELETE CASCADE）。
+  ///
+  /// 附件下的标注/回复**不物理删除**：先打墓碑再删附件行。之前直接删行会触发
+  /// ON DELETE CASCADE，把用户（以及共读者）写过的所有高亮与批注永久抹掉，
+  /// 还让同步层拿不到追删依据；软删保留墓碑，与全项目的删除语义一致。
   Future<String?> deleteAttachment(int attachmentId) async {
     return transaction(() async {
       final row =
           await (select(attachments)..where((t) => t.id.equals(attachmentId)))
               .getSingleOrNull();
       if (row == null) return null;
+      final now = DateTime.now();
+      final annotationIds = await (selectOnly(annotations)
+            ..addColumns([annotations.id])
+            ..where(annotations.attachmentId.equals(attachmentId) &
+                annotations.deletedAt.isNull()))
+          .map((r) => r.read(annotations.id))
+          .get();
+      if (annotationIds.isNotEmpty) {
+        await (update(annotations)
+              ..where((t) => t.attachmentId.equals(attachmentId)))
+            .write(AnnotationsCompanion(
+          deletedAt: Value(now),
+          updatedAt: Value(now),
+        ));
+        final ids = annotationIds.whereType<int>().toList();
+        if (ids.isNotEmpty) {
+          await (update(annotationComments)
+                ..where((t) => t.annotationId.isIn(ids)))
+              .write(AnnotationCommentsCompanion(
+            deletedAt: Value(now),
+            updatedAt: Value(now),
+          ));
+        }
+      }
       await (delete(attachments)..where((t) => t.id.equals(attachmentId))).go();
       return row.relPath;
     });
@@ -622,7 +666,23 @@ extension AnnotationMutations on AppDatabase {
                 t.deletedAt.isNull() &
                 (groupId == null ? t.groupId.isNull() : t.groupId.equals(groupId))))
           .getSingleOrNull();
-      if (existing != null) return existing.id;
+      if (existing != null) {
+        // 同一句被重复划选：返回既有标注，但把本次输入的批注/颜色合并进去。
+        // 之前这里直接 return，用户重新划同一句写的批注会静默丢失。
+        final wantedComment = _blankToNull(comment);
+        final patch = AnnotationsCompanion(
+          comment:
+              wantedComment == null ? const Value.absent() : Value(wantedComment),
+          color: color == existing.color ? const Value.absent() : Value(color),
+          version: Value(existing.version + 1),
+          updatedAt: Value(DateTime.now()),
+        );
+        if (wantedComment != null || color != existing.color) {
+          await (update(annotations)..where((t) => t.id.equals(existing.id)))
+              .write(patch);
+        }
+        return existing.id;
+      }
       rethrow;
     }
   }

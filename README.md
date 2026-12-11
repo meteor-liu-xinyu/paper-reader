@@ -26,9 +26,37 @@
 ```bash
 flutter pub get
 dart run build_runner build        # 生成 Drift 代码
-flutter test                       # 157 个用例
+flutter test                       # 174 个用例
 flutter run -d <device>
 ```
+
+### 平台支持
+
+| 平台 | 状态 | 说明 |
+|---|---|---|
+| Android | **主要目标**，实机使用 | 直接 `flutter build apk --release` 安装 |
+| Windows | **可构建、可运行**（本机无 MSVC 时用 GitHub Actions 出包） | 桌面阅读、导入、局域网协作均可用；见下节 |
+| iOS | 配置已补齐，**尚未实机构建/验证** | 需要 macOS + Xcode（本仓库无 macOS 构建环境） |
+
+> iOS 已声明 `NSLocalNetworkUsageDescription`（局域网共读必需）并提供标准 `Podfile`，
+> 但未在真机上跑过；首次 `flutter build ios` 仍可能因签名/插件版本需要微调。
+
+### Windows 构建（无需本机 MSVC）
+
+Windows 版由 GitHub Actions 的 `windows-latest`（预装 Visual Studio 2022 + C++ 桌面负载）
+编译，工作流见 `.github/workflows/windows-build.yml`：
+
+- 推送到 `main` 或手动触发 `workflow_dispatch` 即构建；
+- 产物为 `paper-reader-windows-x64.zip`（`paper_reader.exe` + `pdfium.dll` + `sqlite3.dll`
+  等运行库，约 19 MB），可在 Actions 运行页的 Artifacts 下载；
+- 本机要自己构建 Windows 版仍需安装 Visual Studio 的「使用 C++ 的桌面开发」负载，
+  否则 `flutter build windows` 会在 CMake 阶段报找不到编译器。
+
+使用注意（桌面端）：
+
+- exe 未签名，首次运行 SmartScreen 会提示「未知发布者」，选择「更多信息 → 仍要运行」；
+- 组主开启局域网协作时 Windows 防火墙会弹窗，必须选「允许」，否则其他设备连不上；
+- 数据目录在 `%APPDATA%` 下（由 `path_provider` 决定），换机不会自动带走。
 
 ### 环境注意（重要）
 
@@ -112,10 +140,11 @@ lib/
     pipeline.dart              统一管道：取全文 → 解析归并 → 分块事务 → 四态摘要
     rate_limiter.dart          串行节流 + Retry-After + 指数退避
   ui/                        页面与组件（含阅读器标注、小组页、身份/活动卡）
-test/                        数据库、迁移、标注、协作、局域网协作、管道、导入预览、文本、限流、附件测试（157 例）
+test/                        数据库、迁移、标注、协作、局域网协作、管道、导入预览、文本、限流、附件测试（174 例）
 tool/seed_pdfium.sh          PDFium 二进制预置
 tool/make_icons.py           应用图标生成（Android mipmap + 自适应图标前景 + iOS 全套）
 tool/app_icon_1024.png       图标母版预览
+.github/workflows/           CI：analyze + test（ubuntu）、Windows release 构建（windows）
 ```
 
 ---
@@ -197,8 +226,14 @@ tool/app_icon_1024.png       图标母版预览
 - 一次选区跨页时只取第一页，锚点与矩形以单页为单位。
 - 不做跨库 PDF 全文索引，也不做与外部文献管理软件的双向同步。
 - 在线导入的全文只覆盖**开放获取**：arXiv 全覆盖；DOI 依赖 Unpaywall（需在设置里填邮箱）或 CrossRef 的 TDM 链接；订阅期刊且无 OA 版本时只入库元数据，摘要里会单列"未取到全文"。
-- 局域网协作是**同一 Wi-Fi 下的点对点共享**，明文 HTTP、邀请码即准入；不支持跨网段、公网或离线补传。成员设备**同一时间只参与一个小组**——id 区段在加入时确定，同时加入两个主机需要两套空间，超出演示范围。
-- 共享只增不减：同步层能新增与更新，但不传播“取消共享”与删除，避免把某台设备的误删扩散到全组。
+- **没有备份/导出/恢复入口**：数据只在应用私有目录，换机、重装或误点「清除全部数据」后无法找回。
+  升级数据库前也不会自动备份，这是当前最需要补的一块（计划中）。
+- 局域网协作是**同一 Wi-Fi 下的点对点共享**，明文 HTTP、邀请码即准入，**只应在可信 Wi-Fi 下使用**；
+  不支持跨网段、公网或离线补传。已做的加固：快照不下发 `client_uuid` / `invite_code`、
+  服务端按角色校验写入、请求体与上传有大小上限、被移出的成员不能用原邀请码重新加入。
+  成员设备**同一时间只参与一个小组**——id 区段在加入时确定，同时加入两个主机需要两套空间。
+- 共享只增不减：同步层能新增与更新，但不传播「取消共享」与删除，避免把某台设备的误删扩散到全组。
+- 列表一次加载全部条目（无分页），文献量到数千条后首屏与筛选会变慢；没有多选/批量操作。
 - 无云端账号体系 —— 认证的作用域在公网服务，本地库的访问边界由 OS 沙箱承担。
 
 设计到实现的完整偏差记录见 `DESIGN.md` §13。

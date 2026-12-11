@@ -32,24 +32,39 @@ abstract class PdfFetcher {
 
 /// 把在线全文下载到本地仓库。
 ///
-/// 三条硬约束：
+/// 硬约束：
 /// - 只接受以 `%PDF-` 开头的响应。出版商常把失效链接 302 到 HTML 落地页，
 ///   200 + text/html 若不拦就会存进去一个打不开的"PDF"。
 /// - 有体积上限，防止被重定向到大文件把手机存储写满。
+/// - Content-Length 与实际写入不一致、或以 `%%EOF` 结尾的尾部缺失时，
+///   按截断处理：删临时文件并判失败，不把半份 PDF 当成功入库。
+/// - 连接重置/超时/5xx 退避重试 1–2 次；4xx 是确定性的（无权限/失效），不重试。
 /// - 按域名节流：arXiv 官方要求 3 秒一次，其余 0.6 秒。
 class PdfDownloader implements PdfFetcher {
   PdfDownloader({
     required this.store,
     this.inspector = const PdfInspector(),
     Dio? dio,
+    this.maxRetries = 2,
+    this.retryBaseDelay = const Duration(seconds: 1),
   }) : _dio = dio ?? _createDio();
 
   final FileStore store;
   final PdfInspector inspector;
   final Dio _dio;
 
+  /// 瞬时失败（连接重置/超时/5xx）的最大重试次数，不含首次请求。
+  final int maxRetries;
+
+  /// 指数退避的基准间隔；测试里调小以免拖慢用例。
+  final Duration retryBaseDelay;
+
   /// 单篇上限。arXiv 上的综述 PDF 通常 < 30 MB，120 MB 足够宽松。
   static const int maxBytes = 120 * 1024 * 1024;
+
+  /// 尾部校验窗口：PDF 规范要求 `%%EOF` 出现在文件末尾附近，
+  /// 读最后 2KB 足够覆盖合法的尾随空白。
+  static const int trailerWindow = 2 * 1024;
 
   final Map<String, RateLimiter> _limiters = {};
 
@@ -91,16 +106,44 @@ class PdfDownloader implements PdfFetcher {
       return const PdfDownloadResult.failed('全文地址非法');
     }
 
+    final limiter = _limiterFor(uri.host);
+    String? lastError;
+    // 每次尝试都重新进限流槽：限流器按"上一次请求结束"计时，而退避是额外
+    // 的等待，两者叠加最多是 max(退避, 来源最小间隔)，不会重复等两轮。
+    for (var attempt = 0; attempt <= maxRetries; attempt++) {
+      if (attempt > 0) {
+        await Future<void>.delayed(
+          backoffDelay(attempt - 1, base: retryBaseDelay),
+        );
+      }
+      try {
+        return await limiter.run(
+          () => _downloadOnce(uri, url, headers: headers, name: name),
+        );
+      } on _TransientFailure catch (e) {
+        // 连接重置/超时/5xx：换一次重试，仍失败则把最后一次原因交给用户。
+        lastError = e.message;
+      }
+    }
+    return PdfDownloadResult.failed(lastError ?? '下载失败');
+  }
+
+  /// 单次尝试：下载 → 完整性校验 → 落库。瞬时失败以 [_TransientFailure]
+  /// 抛出，由 [fetch] 决定是否重试；确定性失败直接返回带原因的结果。
+  Future<PdfDownloadResult> _downloadOnce(
+    Uri uri,
+    String url, {
+    Map<String, String>? headers,
+    String? name,
+  }) async {
     File? temp;
     try {
-      final response = await _limiterFor(uri.host).run(
-        () => _dio.get<ResponseBody>(
-          url,
-          options: Options(
-            responseType: ResponseType.stream,
-            headers: headers,
-            receiveTimeout: const Duration(seconds: 90),
-          ),
+      final response = await _dio.get<ResponseBody>(
+        url,
+        options: Options(
+          responseType: ResponseType.stream,
+          headers: headers,
+          receiveTimeout: const Duration(seconds: 90),
         ),
       );
 
@@ -112,6 +155,9 @@ class PdfDownloader implements PdfFetcher {
       if (declared != null && declared > maxBytes) {
         return PdfDownloadResult.failed('文件过大（${_mb(declared)}）');
       }
+      // 压缩传输时 Content-Length 是压缩后的大小，和落盘字节数不可比。
+      final encoding =
+          response.headers.value(Headers.contentEncodingHeader);
 
       temp = File(p.join(store.root.path, 'tmp',
           'dl-${DateTime.now().microsecondsSinceEpoch}-$pid.pdf'));
@@ -138,19 +184,30 @@ class PdfDownloader implements PdfFetcher {
         rethrow;
       }
 
+      if (declared != null && declared >= 0 && encoding == null &&
+          written != declared) {
+        // 连接中途断了也可能"正常"结束：字节数对不上就不算完整。
+        return PdfDownloadResult.failed(
+            '下载不完整（收到 $written / 声明 $declared 字节）');
+      }
+      if (written == 0) {
+        return const PdfDownloadResult.failed('下载到的文件为空');
+      }
       if (!looksLikePdf(head)) {
         return const PdfDownloadResult.failed(
             '返回的不是 PDF（多为订阅期刊，或链接已失效）');
       }
-      if (written == 0) {
-        return const PdfDownloadResult.failed('下载到的文件为空');
+      if (!await _hasPdfTrailer(temp, written)) {
+        return const PdfDownloadResult.failed(
+            'PDF 不完整（文件尾缺少 %%EOF，下载可能被截断）');
       }
 
       final stored = await store.ingest(temp);
 
       int? pageCount;
       try {
-        final inspection = await inspector.inspect(store.absolutePath(stored.relPath));
+        final inspection =
+            await inspector.inspect(store.absolutePath(stored.relPath));
         pageCount = inspection.pageCount;
       } catch (_) {
         // 页数只用于列表展示，取不到不影响文件可用。
@@ -165,18 +222,55 @@ class PdfDownloader implements PdfFetcher {
       ));
     } on _TooLarge {
       return PdfDownloadResult.failed('文件过大（超过 ${_mb(maxBytes)}）');
-    } on DioException catch (e) {
-      return PdfDownloadResult.failed(_message(e));
     } catch (e) {
-      return PdfDownloadResult.failed('下载失败：$e');
+      final message = e is DioException ? _message(e) : '下载失败：$e';
+      if (_isRetryable(e)) throw _TransientFailure(message);
+      return PdfDownloadResult.failed(message);
     } finally {
-      if (temp != null && await temp.exists()) {
-        try {
-          await temp.delete();
-        } catch (_) {
-          // 临时文件清理失败不影响结果，孤儿清理会兜住。
-        }
-      }
+      // 成功时文件已 ingest（复制进仓库），临时文件同样要删。
+      await _deleteQuietly(temp);
+    }
+  }
+
+  /// 读文件最后 2KB 找 `%%EOF`：Content-Length 缺失时（chunked）的兜底。
+  Future<bool> _hasPdfTrailer(File file, int size) async {
+    final window = size < trailerWindow ? size : trailerWindow;
+    if (window <= 0) return false;
+    final raf = await file.open();
+    try {
+      await raf.setPosition(size - window);
+      return containsPdfEof(await raf.read(window));
+    } finally {
+      await raf.close();
+    }
+  }
+
+  /// 连接重置 / 超时 / 5xx 才值得重试；4xx 是确定性的，重试只会浪费时间。
+  static bool _isRetryable(Object error) {
+    if (error is _TooLarge) return false;
+    if (error is SocketException || error is HttpException) return true;
+    if (error is DioException) {
+      final status = error.response?.statusCode;
+      if (status != null) return status >= 500;
+      return switch (error.type) {
+        DioExceptionType.connectionTimeout ||
+        DioExceptionType.receiveTimeout ||
+        DioExceptionType.connectionError =>
+          true,
+        DioExceptionType.unknown =>
+          error.error is SocketException || error.error is HttpException,
+        _ => false,
+      };
+    }
+    return false;
+  }
+
+  static Future<void> _deleteQuietly(File? file) async {
+    if (file == null) return;
+    try {
+      if (await file.exists()) await file.delete();
+    } catch (_) {
+      // 清理失败不影响结果，孤儿清理会兜住。
     }
   }
 
@@ -215,6 +309,13 @@ class _TooLarge implements Exception {
   const _TooLarge();
 }
 
+/// 一次下载因瞬时网络问题（连接重置/超时/5xx）失败，
+/// 由 [PdfDownloader.fetch] 决定是否退避重试。
+class _TransientFailure implements Exception {
+  const _TransientFailure(this.message);
+  final String message;
+}
+
 /// 只认 `%PDF-` 魔数（PDF 规范要求文件从此处开始）。
 bool looksLikePdf(List<int> head) {
   const magic = [0x25, 0x50, 0x44, 0x46, 0x2D]; // %PDF-
@@ -223,6 +324,25 @@ bool looksLikePdf(List<int> head) {
     if (head[i] != magic[i]) return false;
   }
   return true;
+}
+
+/// 尾部窗口里是否出现 `%%EOF`。
+///
+/// 这是完整性兜底：有的服务器丢 `Content-Length`（chunked）且中途断连时
+/// 字节数看起来正常，但文件已经被截断，只有文件尾标记能发现。
+bool containsPdfEof(List<int> tail) {
+  const marker = [0x25, 0x25, 0x45, 0x4F, 0x46]; // %%EOF
+  for (var i = tail.length - marker.length; i >= 0; i--) {
+    var matched = true;
+    for (var j = 0; j < marker.length; j++) {
+      if (tail[i + j] != marker[j]) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) return true;
+  }
+  return false;
 }
 
 /// 供测试与诊断：把前若干字节转成可读前缀。

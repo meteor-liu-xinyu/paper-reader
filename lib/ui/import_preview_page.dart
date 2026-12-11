@@ -42,6 +42,11 @@ class _ImportPreviewPageState extends ConsumerState<ImportPreviewPage> {
   bool _checking = true;
 
   bool _importing = false;
+  /// 用户已要求停止：管道在"当前这条处理完"后停下，已入库的不回滚。
+  bool _cancelRequested = false;
+  /// 退出确认框是否开着：导入可能在这期间结束，不能直接 pop（会误关弹窗）。
+  bool _confirmOpen = false;
+  ImportReport? _finishedReport;
   ImportProgress? _progress;
   String? _error;
 
@@ -106,28 +111,40 @@ class _ImportPreviewPageState extends ConsumerState<ImportPreviewPage> {
     if (picked.isEmpty || _importing) return;
     setState(() {
       _importing = true;
+      _cancelRequested = false;
       _error = null;
       _progress = null;
     });
 
-    final db = ref.read(databaseProvider);
-    final store =
-        widget.fetchPdf ? await ref.read(fileStoreProvider.future) : null;
-    final downloader = store == null ? null : PdfDownloader(store: store);
+    PdfDownloader? downloader;
     try {
+      // 库/文件仓库也可能初始化失败：放在 try 里，失败时页面能复位重试，
+      // 而不是把 importing 卡在 true 上。
+      final db = ref.read(databaseProvider);
+      final store =
+          widget.fetchPdf ? await ref.read(fileStoreProvider.future) : null;
+      downloader = store == null ? null : PdfDownloader(store: store);
       final report = await ImportPipeline(
         db,
         downloader: downloader,
+        // 取消只停止后续记录：已 flush 的条目留在库里，不回滚。
+        isCancelled: () => _cancelRequested,
         onProgress: (p) {
           if (mounted) setState(() => _progress = p);
         },
       ).runRecords(widget.sourceType, picked);
       if (!mounted) return;
+      if (_confirmOpen) {
+        // 确认框还开着：交给 _confirmStopAndExit 在弹窗关闭后收尾退出。
+        _finishedReport = report;
+        return;
+      }
       Navigator.of(context).pop(report);
     } catch (e) {
       if (mounted) {
         setState(() {
           _importing = false;
+          _cancelRequested = false;
           _error = '$e';
         });
       }
@@ -136,12 +153,57 @@ class _ImportPreviewPageState extends ConsumerState<ImportPreviewPage> {
     }
   }
 
+  /// 「停止导入」：只置取消标记，等当前这条处理完自然收尾（不硬中断事务）。
+  void _requestCancel() {
+    if (!_importing || _cancelRequested) return;
+    setState(() => _cancelRequested = true);
+  }
+
+  /// 导入中按返回：先确认。确认后走取消流程，管道返回报告再退出。
+  Future<void> _confirmStopAndExit() async {
+    if (!_importing || _cancelRequested || _confirmOpen) return;
+    _confirmOpen = true;
+    bool? stop;
+    try {
+      stop = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('停止导入？'),
+          content: const Text('已完成的条目会保留在库中；未处理的条目不会写入。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('继续导入'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('停止并退出'),
+            ),
+          ],
+        ),
+      );
+    } finally {
+      _confirmOpen = false;
+    }
+    if (stop == true) _requestCancel();
+
+    // 弹窗期间导入可能已经结束：把结果补上退出，别把页面卡在"导入中"。
+    final finished = _finishedReport;
+    _finishedReport = null;
+    if (finished != null && mounted) Navigator.of(context).pop(finished);
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return PopScope(
-      // 导入进行到一半就退出去，用户会以为没写进去；先拦住。
+      // 导入中不直接放行返回：先弹确认，确认后走取消流程（不再死锁在
+      // canPop=false 而没有任何出口）。
       canPop: !_importing,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop || !_importing) return;
+        unawaited(_confirmStopAndExit());
+      },
       child: Scaffold(
         appBar: AppBar(
           title: Text('待导入 ${_records.length} 条'),
@@ -198,14 +260,30 @@ class _ImportPreviewPageState extends ConsumerState<ImportPreviewPage> {
           minimum: const EdgeInsets.fromLTRB(16, 8, 16, 12),
           child: SizedBox(
             height: 46,
-            child: FilledButton(
-              onPressed: _importing || _pickedCount == 0 ? null : _import,
-              child: Text(_importing
-                  ? '正在导入…'
-                  : _pickedCount == 0
-                      ? '请至少选择一条'
-                      : '导入选中 $_pickedCount 条'),
-            ),
+            child: _importing
+                ? Row(
+                    children: [
+                      Expanded(
+                        child: FilledButton(
+                          onPressed: null,
+                          child: Text(
+                              _cancelRequested ? '正在停止…' : '正在导入…'),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      OutlinedButton(
+                        onPressed:
+                            _cancelRequested ? null : _requestCancel,
+                        child: const Text('停止导入'),
+                      ),
+                    ],
+                  )
+                : FilledButton(
+                    onPressed: _pickedCount == 0 ? null : _import,
+                    child: Text(_pickedCount == 0
+                        ? '请至少选择一条'
+                        : '导入选中 $_pickedCount 条'),
+                  ),
           ),
         ),
       ),

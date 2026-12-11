@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data' show BytesBuilder;
 
 import 'package:drift/drift.dart';
 
@@ -32,10 +33,23 @@ class GroupHost {
 
   static const defaultPort = 8787;
 
+  /// 单个 JSON 请求体上限。快照与提交都在百 KB 量级，2MB 已足够宽裕。
+  /// 超限直接拒绝，避免同网段设备把整段 body 读进内存。
+  static const int maxJsonBytes = 2 * 1024 * 1024;
+
+  /// 单个 PDF 上限。与导入层的体积限制同一量级；超过的附件同步不了，
+  /// 但绝不能让它变成内存/磁盘打满的入口。
+  static const int maxUploadBytes = 512 * 1024 * 1024;
+
   /// 绑定全部 IPv4 接口。端口被占用时向上抛 SocketException，由界面提示。
   Future<void> start({int port = defaultPort}) async {
     if (_server != null) return;
     final server = await HttpServer.bind(InternetAddress.anyIPv4, port);
+    // 半开连接不能一直占着：30 秒没有新请求就回收，避免同网段的空闲
+    // /半死连接堆积到把服务端拖死。
+    server.idleTimeout = const Duration(seconds: 30);
+    // 传的是 PDF 与 JSON，压缩只会增加 CPU 与内存占用，没有收益。
+    server.autoCompress = false;
     _server = server;
     server.listen(_handle, onError: (_) {});
   }
@@ -111,10 +125,23 @@ class GroupHost {
         default:
           _json(response, HttpStatus.notFound, {'error': 'unknown route'});
       }
-    } catch (e) {
-      _json(response, HttpStatus.internalServerError, {'error': '$e'});
+    } on _RequestError catch (e) {
+      // 预期内的拒绝：消息是我们自己写的，可以回给对端。
+      await _tryJson(response, e.status, {'error': e.message});
+    } catch (e, stack) {
+      // 异常原文可能含文件路径、SQL、内部状态，只留在服务端日志里，
+      // 对端统一收到通用错误。
+      stderr.writeln('group host error: $e\n$stack');
+      await _tryJson(response, HttpStatus.internalServerError,
+          {'error': '主机内部错误'});
     } finally {
-      await response.close();
+      // 对端可能已断开、请求体也没读完；close 报错不应把整轮请求变成
+      // 未捕获异常。
+      try {
+        await response.close();
+      } catch (_) {
+        // 连接已由底层关闭，忽略。
+      }
     }
   }
 
@@ -123,7 +150,7 @@ class GroupHost {
   Future<void> _join(HttpRequest request, HttpResponse response) async {
     final code = request.headers.value('x-collab-code');
     if (code == null || code.isEmpty) {
-      await request.drain<void>();
+      await _drainQuietly(request);
       return _json(response, HttpStatus.unauthorized, {'error': '缺少邀请码'});
     }
     final body = await _readJson(request);
@@ -164,6 +191,21 @@ class GroupHost {
       });
     }
 
+    // 被移出的成员不能凭邀请码复活。撤销是组主的决定，邀请码只是准入
+    // 凭证；在这里清墓碑会把"移出"变成一次无效操作。必须在改名/建行之前
+    // 判定，避免先把对方的名字改回组里。
+    final existingMember = user == null
+        ? null
+        : await (db.select(db.groupMembers)
+              ..where((t) =>
+                  t.groupId.equals(group.id) & t.userId.equals(user!.id)))
+            .getSingleOrNull();
+    if (existingMember?.revokedAt != null) {
+      return _json(response, HttpStatus.forbidden, {
+        'error': '你已被移出该小组，需组主重新邀请后才能加入',
+      });
+    }
+
     if (user == null) {
       final id = await _newUserId(body['preferredUserId']);
       final name = await _dedupeName(wanted, null);
@@ -190,9 +232,11 @@ class GroupHost {
           .getSingle();
     }
 
-    final member = await (db.select(db.groupMembers)
-          ..where((t) => t.groupId.equals(group.id) & t.userId.equals(user!.id)))
-        .getSingleOrNull();
+    final member = existingMember ??
+        await (db.select(db.groupMembers)
+              ..where((t) =>
+                  t.groupId.equals(group.id) & t.userId.equals(user!.id)))
+            .getSingleOrNull();
     if (member == null) {
       await db.into(db.groupMembers).insert(GroupMembersCompanion.insert(
             groupId: group.id,
@@ -200,17 +244,8 @@ class GroupHost {
             role: 'editor',
             joinedAt: Value(now),
           ));
-    } else if (member.revokedAt != null) {
-      await (db.update(db.groupMembers)
-            ..where(
-                (t) => t.groupId.equals(group.id) & t.userId.equals(user!.id)))
-          .write(GroupMembersCompanion(
-        revokedAt: const Value(null),
-        role: const Value('editor'),
-        joinedAt: Value(now),
-      ));
     } else {
-      // 已在组内：幂等，不重复记活动。
+      // 已在组内（只可能是活跃成员，revoked 上面已拒绝）：幂等，不重复记活动。
       return _json(response, HttpStatus.ok, await _joinPayload(group, user));
     }
 
@@ -295,9 +330,13 @@ class GroupHost {
       HttpRequest request, HttpResponse response, _Peer peer) async {
     final body = await _readJson(request);
     final tables = body['tables'];
+    // 这是"主机应用成员数据"的路径：角色校验必须开。成员应用主机快照走
+    // GroupPeer 里 actorId 为空的调用，不经过这里。
     final result = tables is Map<String, dynamic>
         ? await applyGroupData(db, tables,
-            groupId: peer.groupId, actorId: peer.userId)
+            groupId: peer.groupId,
+            actorId: peer.userId,
+            actorRole: peer.role)
         : GroupApplyResult.empty();
 
     _json(response, HttpStatus.ok, {
@@ -341,23 +380,67 @@ class GroupHost {
       HttpRequest request, HttpResponse response, int groupId) async {
     final rel = request.uri.queryParameters['rel'];
     if (rel == null || !await _ownsFile(groupId, rel)) {
-      await request.drain<void>();
+      await _drainQuietly(request);
       return _json(response, HttpStatus.forbidden, {'error': '不属于本组的文件'});
     }
     final target = File(store.absolutePath(rel));
     if (await target.exists()) {
-      await request.drain<void>();
+      await _drainQuietly(request);
       return _json(response, HttpStatus.ok, {'skipped': true});
     }
+
+    // contentLength 先于任何落盘动作检查：声明值就超限的请求根本不该开始
+    // 接收字节。chunked 上传（-1）稍后按实际收到的字节数兜底。
+    final declared = request.contentLength;
+    if (declared > maxUploadBytes) {
+      await _drainQuietly(request);
+      throw _RequestError(HttpStatus.requestEntityTooLarge, '文件过大，主机拒收');
+    }
+    // 附件行登记过 byte_size：声明值与登记值不符的请求直接拒绝，避免把
+    // "内容与行对不上"的字节写进库。取不到登记值（老行/无行）时跳过。
+    final registered = await _registeredByteSize(rel);
+    if (registered != null && declared >= 0 && declared != registered) {
+      await _drainQuietly(request);
+      throw _RequestError(
+          HttpStatus.badRequest, '文件大小与登记不符，主机拒收');
+    }
+
     await target.parent.create(recursive: true);
     final temp = File('${target.path}.collab.tmp');
+    final sink = temp.openWrite();
+    var received = 0;
+    var tooLarge = false;
     try {
-      final sink = temp.openWrite();
       try {
-        await sink.addStream(request);
+        // 手写循环而不是 addStream：chunked 上传没有 contentLength 可查，
+        // 只有边收边计数才能在越界时立刻停手，而不是先写满磁盘。
+        await for (final chunk in request) {
+          received += chunk.length;
+          if (received > maxUploadBytes) {
+            tooLarge = true;
+            break;
+          }
+          sink.add(chunk);
+        }
       } finally {
         await sink.close();
       }
+    } catch (_) {
+      // 对端中途断开：临时文件不能留在仓库里。
+      await _deleteQuietly(temp);
+      rethrow;
+    }
+    if (tooLarge) {
+      await _deleteQuietly(temp);
+      throw _RequestError(HttpStatus.requestEntityTooLarge, '文件过大，主机拒收');
+    }
+    if (registered != null && received != registered) {
+      await _deleteQuietly(temp);
+      throw _RequestError(
+          HttpStatus.badRequest, '文件大小与登记不符，主机拒收');
+    }
+
+    try {
       // 别信客户端：魔数不对就丢弃，避免把任意文件塞进仓库。
       if (!await _looksLikePdf(temp)) {
         await temp.delete();
@@ -365,10 +448,22 @@ class GroupHost {
       }
       await temp.rename(target.path);
       _json(response, HttpStatus.ok, {'stored': true});
-    } catch (e) {
-      if (await temp.exists()) await temp.delete();
-      _json(response, HttpStatus.internalServerError, {'error': '$e'});
+    } catch (_) {
+      await _deleteQuietly(temp);
+      rethrow;
     }
+  }
+
+  /// `attachments.byte_size`：用于校验上传内容是否与登记一致。
+  /// 主机本地查，不依赖对端声明。
+  Future<int?> _registeredByteSize(String rel) async {
+    final rows = await db.customSelect(
+      'SELECT byte_size FROM attachments '
+      'WHERE rel_path = ? AND deleted_at IS NULL LIMIT 1',
+      variables: [Variable<String>(rel)],
+    ).get();
+    final value = rows.isEmpty ? null : rows.first.data['byte_size'];
+    return value is num ? value.toInt() : null;
   }
 
   /// 只允许组内 PDF：挡住 `..` 穿越，也挡住"拿邀请码来读我的私人论文"。
@@ -390,6 +485,11 @@ class GroupHost {
 
   // ---------------------------------------------------------------- 鉴权
 
+  /// 鉴权：邀请码 + 设备标识 -> 活跃成员与角色。
+  ///
+  /// `client_uuid` **只从主机本地 `users` 表读取**，不依赖任何快照内容；
+  /// [dumpGroupData] 也因此不下发这一列（下发了就等于把别人的设备凭据
+  /// 交给任一成员）。角色一并查出，供 [applyGroupData] 做越权过滤。
   Future<_Peer?> _authenticate(HttpRequest request) async {
     final code = request.headers.value('x-collab-code');
     final uuid = request.headers.value('x-collab-device');
@@ -415,7 +515,7 @@ class GroupHost {
         .getSingleOrNull();
     if (member == null) return null;
 
-    return _Peer(groupId: group.id, userId: user.id);
+    return _Peer(groupId: group.id, userId: user.id, role: member.role);
   }
 
   void _deny(HttpResponse response) => _json(
@@ -423,11 +523,58 @@ class GroupHost {
 
   // ---------------------------------------------------------------- 工具
 
+  /// 读 JSON 请求体，带上限。
+  ///
+  /// 不用 `utf8.decoder.bind(request).join()`：那会先把整个 body 收进内存，
+  /// 同网段任何一台设备发一个超大 body 就能把主机内存打满。这里先看声明
+  /// 长度，再边读边计数，超限立刻中止并返回 413。
   Future<Map<String, dynamic>> _readJson(HttpRequest request) async {
-    final text = await utf8.decoder.bind(request).join();
-    if (text.trim().isEmpty) return const {};
-    final decoded = jsonDecode(text);
+    final declared = request.contentLength;
+    if (declared > maxJsonBytes) {
+      await _drainQuietly(request);
+      throw _RequestError(HttpStatus.requestEntityTooLarge, '请求体过大');
+    }
+    final builder = BytesBuilder(copy: false);
+    var tooLarge = false;
+    await for (final chunk in request) {
+      if (builder.length + chunk.length > maxJsonBytes) {
+        tooLarge = true;
+        break;
+      }
+      builder.add(chunk);
+    }
+    if (tooLarge) {
+      throw _RequestError(HttpStatus.requestEntityTooLarge, '请求体过大');
+    }
+    final bytes = builder.takeBytes();
+    if (bytes.isEmpty) return const {};
+    final Object? decoded;
+    try {
+      final text = utf8.decode(bytes);
+      if (text.trim().isEmpty) return const {};
+      decoded = jsonDecode(text);
+    } on FormatException {
+      throw _RequestError(HttpStatus.badRequest, '请求体不是合法 JSON');
+    }
     return decoded is Map<String, dynamic> ? decoded : const {};
+  }
+
+  /// 丢弃还没读的请求体。有超时：对端若只发声明长度不发字节，
+  /// 不能把主机的处理线程挂在这里。
+  Future<void> _drainQuietly(HttpRequest request) async {
+    try {
+      await request.drain<void>().timeout(const Duration(seconds: 5));
+    } catch (_) {
+      // 对端已断开或发不完：交给 HttpServer 关闭连接。
+    }
+  }
+
+  Future<void> _deleteQuietly(File file) async {
+    try {
+      if (await file.exists()) await file.delete();
+    } catch (_) {
+      // 临时文件删不掉不影响响应；下次同路径上传会覆盖它。
+    }
   }
 
   void _json(HttpResponse response, int status, Object? body) {
@@ -436,11 +583,31 @@ class GroupHost {
         ContentType('application', 'json', charset: 'utf-8');
     response.write(jsonEncode(body));
   }
+
+  /// 错误路径写响应：连接可能已被对端关闭，写失败不能盖掉原始错误。
+  Future<void> _tryJson(HttpResponse response, int status, Object? body) async {
+    try {
+      _json(response, status, body);
+    } catch (_) {
+      // 响应头已经发出去或连接已断，忽略。
+    }
+  }
+}
+
+/// 预期内的请求拒绝：带上 HTTP 状态码与可回给对端的消息。
+class _RequestError implements Exception {
+  const _RequestError(this.status, this.message);
+
+  final int status;
+  final String message;
 }
 
 class _Peer {
-  const _Peer({required this.groupId, required this.userId});
+  const _Peer({required this.groupId, required this.userId, required this.role});
 
   final int groupId;
   final int userId;
+
+  /// 成员在组里的角色。reader 的提交在应用层只放行"自己的行"。
+  final String role;
 }

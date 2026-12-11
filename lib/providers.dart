@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'data/collab_queries.dart';
@@ -264,6 +265,7 @@ final collabSessionProvider =
 class CollabSessionNotifier extends Notifier<CollabSessionState> {
   Timer? _timer;
   bool _busy = false;
+  bool _background = false;
 
   @override
   CollabSessionState build() {
@@ -271,6 +273,19 @@ class CollabSessionNotifier extends Notifier<CollabSessionState> {
     _timer?.cancel();
     _timer = null;
     if (link == null) return const CollabSessionState();
+    // 切到后台就停止轮询：手机在锁屏/后台还每 3 秒拉一次全量快照，
+    // 电量和流量都不划算，回到前台立刻补一轮。
+    final lifecycle = AppLifecycleListener(
+      onStateChange: (state) {
+        final background = state == AppLifecycleState.paused ||
+            state == AppLifecycleState.hidden ||
+            state == AppLifecycleState.inactive;
+        if (background == _background) return;
+        _background = background;
+        if (!background) scheduleMicrotask(_tick);
+      },
+    );
+    ref.onDispose(lifecycle.dispose);
     // 进入协作先跑一轮，之后按固定节奏保持；没有"同步"这个用户动作。
     scheduleMicrotask(_tick);
     _timer = Timer.periodic(const Duration(seconds: 3), (_) => _tick());
@@ -282,7 +297,7 @@ class CollabSessionNotifier extends Notifier<CollabSessionState> {
 
   Future<void> _tick() async {
     final link = ref.read(collabLinkProvider);
-    if (link == null || _busy) return;
+    if (link == null || _busy || _background) return;
     _busy = true;
     final before = state;
     state = CollabSessionState(

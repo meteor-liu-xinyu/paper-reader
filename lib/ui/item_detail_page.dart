@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../data/collab_mutations.dart';
 import '../data/collab_queries.dart';
 import '../data/database.dart';
+import '../data/library_queries.dart';
 import '../data/models.dart';
 import '../data/mutations.dart';
 import '../providers.dart';
@@ -372,9 +373,20 @@ class ItemDetailPage extends ConsumerWidget {
     );
     final path = picked?.path;
     if (path == null) return;
-    final service = await ref.read(pdfImportServiceProvider.future);
-    await service.attachToItem(File(path), itemId);
-    ref.read(dbRevisionProvider.notifier).bump();
+    try {
+      final service = await ref.read(pdfImportServiceProvider.future);
+      await service.attachToItem(File(path), itemId);
+      ref.read(dbRevisionProvider.notifier).bump();
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('PDF 已添加')));
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('添加 PDF 失败：$e')));
+      }
+    }
   }
 
   /// 条目没有 PDF 时，按 DOI / arXiv ID 找一份开放获取全文。
@@ -399,6 +411,7 @@ class ItemDetailPage extends ConsumerWidget {
     }
 
     messenger.hideCurrentSnackBar();
+    if (!context.mounted) return;
     if (result.ok) ref.read(dbRevisionProvider.notifier).bump();
     messenger.showSnackBar(SnackBar(
       content: Text(result.ok ? '已获取全文，可直接阅读' : (result.error ?? '未取到全文')),
@@ -414,23 +427,38 @@ class ItemDetailPage extends ConsumerWidget {
     );
     final path = picked?.path;
     if (path == null) return;
-    final service = await ref.read(pdfImportServiceProvider.future);
-    final result = await service.replaceAttachment(att.id, File(path));
-    ref.read(dbRevisionProvider.notifier).bump();
-    if (!result.ok && context.mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(result.error ?? '替换失败')));
+    try {
+      final service = await ref.read(pdfImportServiceProvider.future);
+      final result = await service.replaceAttachment(att.id, File(path));
+      if (!context.mounted) return;
+      ref.read(dbRevisionProvider.notifier).bump();
+      if (!result.ok) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(result.error ?? '替换失败')));
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('替换失败：$e')));
+      }
     }
   }
 
   Future<void> _deletePdf(
       BuildContext context, WidgetRef ref, Attachment att) async {
+    final db = ref.read(databaseProvider);
+    final annotationCount =
+        await db.countAnnotationsForAttachment(att.id);
+    if (!context.mounted) return;
     final ok = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('删除附件？'),
-        content: Text('「${att.originalName}」及其阅读进度会被删除。'
-            '若没有其他条目引用同一文件，磁盘上的 PDF 也会被清理。'),
+        content: Text(
+          '「${att.originalName}」及其阅读进度会被删除。'
+          '${annotationCount > 0 ? '该附件上的 $annotationCount 条标注/批注也会一并删除（无法恢复）。' : ''}'
+          '若没有其他条目引用同一文件，磁盘上的 PDF 也会被清理。',
+        ),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(dialogContext, false),
@@ -442,9 +470,17 @@ class ItemDetailPage extends ConsumerWidget {
       ),
     );
     if (ok != true) return;
-    final service = await ref.read(pdfImportServiceProvider.future);
-    await service.deleteAttachment(att.id);
-    ref.read(dbRevisionProvider.notifier).bump();
+    try {
+      final service = await ref.read(pdfImportServiceProvider.future);
+      await service.deleteAttachment(att.id);
+      if (!context.mounted) return;
+      ref.read(dbRevisionProvider.notifier).bump();
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('删除失败：$e')));
+      }
+    }
   }
 
   Future<void> _openReader(
@@ -452,6 +488,11 @@ class ItemDetailPage extends ConsumerWidget {
     final store = await ref.read(fileStoreProvider.future);
     final path = store.absolutePath(att.relPath);
     if (!context.mounted) return;
+    if (!File(path).existsSync()) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('PDF 文件已不存在，请用「替换文件」重新添加')));
+      return;
+    }
     await Navigator.of(context).push(MaterialPageRoute(
       builder: (_) => ReaderPage(
         attachmentId: att.id,
@@ -460,6 +501,7 @@ class ItemDetailPage extends ConsumerWidget {
         initialPage: detail.progress[att.id] ?? 1,
       ),
     ));
+    if (!context.mounted) return;
     ref.read(dbRevisionProvider.notifier).bump();
   }
 
@@ -485,7 +527,11 @@ class ItemDetailPage extends ConsumerWidget {
       ),
     );
     if (text == null || text.trim().isEmpty) return;
-    await ref.read(databaseProvider).addNote(itemId, text.trim());
+    // 必须带上当前身份：加入小组后本机 id 不再是 1，用默认值会把笔记
+    // 记到别人名下，详情页按当前用户过滤时刚写的笔记会"消失"。
+    await ref
+        .read(databaseProvider)
+        .addNote(itemId, text.trim(), userId: ref.read(currentUserIdProvider));
     ref.read(dbRevisionProvider.notifier).bump();
   }
 }

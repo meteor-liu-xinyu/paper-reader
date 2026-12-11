@@ -12,18 +12,33 @@ import 'source_adapter.dart';
 /// 统一导入管道：规范化 → 解析归并 → 分块事务 → 摘要。
 ///
 /// 事务粒度的取舍：整批一个事务会让一条脏数据回滚全部；每条一个事务则
-/// 每条一次 fsync。采用每 N 条一块 + 块内每条一个 savepoint。
+/// 每条一次 fsync。[chunkSize] 决定"攒多少条再提交一次"，块内仍保持
+/// 每条一个 savepoint：单条失败只回滚自身，不连累同批。
+///
+/// 默认 `chunkSize = 1`（每条提交）：论文导入的瓶颈在下载与解析而不是
+/// fsync，把窗口压到最小后，进程被杀最多丢"正在处理的那一条"，已完成
+/// 的条目一定已入库。调大能减少事务次数，但中断时的丢失面随之变大。
 class ImportPipeline {
   ImportPipeline(
     this.db, {
-    this.chunkSize = 50,
+    this.chunkSize = 1,
     this.onProgress,
     this.downloader,
+    this.isCancelled,
   });
 
   final AppDatabase db;
+
+  /// 每完成多少条 flush 一次（见类注释）。默认 1。
   final int chunkSize;
+
   final void Function(ImportProgress progress)? onProgress;
+
+  /// 可选取消检查：每条记录开始处理前询问一次。
+  ///
+  /// 返回 true 时停止消费后续记录，已 flush 的条目保留（不回滚），
+  /// 报告以 `abortedReason` 非空 + 批次状态 `cancelled` 表达。
+  final bool Function()? isCancelled;
 
   /// 非空时，凡带 [ImportRecord.pdfUrl] 的记录都会先把全文抓下来再入库。
   ///
@@ -41,7 +56,15 @@ class ImportPipeline {
 
   /// 已在上游完成取数的记录（本地 PDF 走这条路径）。
   Future<ImportReport> runRecords(String sourceType, List<ImportRecord> records) {
-    return _execute(sourceType, Stream.fromIterable(records));
+    return runStream(sourceType, Stream.fromIterable(records));
+  }
+
+  /// 直接消费记录流：适配器之外的调用方（自定义取数、测试注入中断流）。
+  Future<ImportReport> runStream(
+    String sourceType,
+    Stream<ImportRecord> records,
+  ) {
+    return _execute(sourceType, records);
   }
 
   Future<ImportReport> _execute(
@@ -58,6 +81,7 @@ class ImportPipeline {
     var failed = 0;
     var withPdf = 0;
     var processed = 0;
+    var cancelled = false;
     final failures = <ImportFailure>[];
     final pdfFailures = <ImportFailure>[];
     String? aborted;
@@ -112,6 +136,12 @@ class ImportPipeline {
 
     try {
       await for (final raw in stream) {
+        // 取消只在这里拦：正在处理的这条要么整体成功、要么整体回滚，
+        // 不会留下半条数据；已 flush 的条目一律保留。
+        if (isCancelled?.call() ?? false) {
+          cancelled = true;
+          break;
+        }
         final record = await _maybeFetchPdf(raw);
         if (raw.attachment == null && record.attachment != null) withPdf++;
         if (record.pdfError != null) {
@@ -129,6 +159,7 @@ class ImportPipeline {
         ));
         if (buffer.length >= chunkSize) await flush();
       }
+      // 取消或正常结束时，把已处理完但还没提交的最后一块补上。
       await flush();
     } on SourceHttpException catch (e) {
       // 认证失败与不可恢复的网络错误：终止批次，保留已完成部分。
@@ -142,8 +173,21 @@ class ImportPipeline {
     }
 
     final elapsed = DateTime.now().difference(startedAt);
-    final status = aborted == null ? 'completed' : 'failed';
-    final message = aborted ??
+    final String? abortMessage;
+    final String status;
+    if (cancelled) {
+      // 与"出错中止"共用 abortedReason 通道：ImportReport 没有单独的取消字段，
+      // 前缀「导入已取消」是 UI 区分两者（提示语、历史状态）的约定。
+      status = 'cancelled';
+      abortMessage = '导入已取消（已完成 $processed 条，已保留在库中）';
+    } else if (aborted != null) {
+      status = 'failed';
+      abortMessage = aborted;
+    } else {
+      status = 'completed';
+      abortMessage = null;
+    }
+    final message = abortMessage ??
         (failures.isEmpty
             ? null
             : failures.take(5).map((f) => '${f.title ?? f.key}: ${f.reason}').join(' | '));
@@ -169,7 +213,7 @@ class ImportPipeline {
       elapsed: elapsed,
       withPdf: withPdf,
       pdfFailures: pdfFailures,
-      abortedReason: aborted,
+      abortedReason: abortMessage,
     );
   }
 

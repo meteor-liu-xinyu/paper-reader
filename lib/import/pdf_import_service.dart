@@ -31,60 +31,156 @@ class PdfImportService {
   final FileStore store;
   final PdfInspector inspector;
 
-  Future<ImportReport> importFiles(List<File> files, {String? mailto}) async {
+  /// 批量导入本地 PDF。
+  ///
+  /// 每个文件独立处理：单个文件解析失败（损坏、读取错误、补全元数据异常）
+  /// 只记一条失败明细，其余文件继续导入，不会因为一个坏文件整批失败。
+  /// [onProgress] 在每个文件开始处理前回调：`done` 为已完成数，
+  /// `fileName` 为当前文件，便于 UI 显示「3/20 正在导入 xxx.pdf」。
+  Future<ImportReport> importFiles(
+    List<File> files, {
+    String? mailto,
+    void Function(int done, int total, String fileName)? onProgress,
+  }) async {
+    final startedAt = DateTime.now();
     final records = <ImportRecord>[];
-    for (final file in files) {
-      records.add(await buildRecord(file, mailto: mailto));
+    final failures = <ImportFailure>[];
+    for (var i = 0; i < files.length; i++) {
+      final file = files[i];
+      final name = p.basename(file.path);
+      onProgress?.call(i, files.length, name);
+      try {
+        records.add(await buildRecord(file, mailto: mailto));
+      } catch (e) {
+        failures.add(ImportFailure(
+          key: name,
+          title: name,
+          reason: '文件导入失败：$e',
+        ));
+      }
     }
-    return ImportPipeline(db).runRecords('local_pdf', records);
+    onProgress?.call(files.length, files.length, '');
+
+    final report = await ImportPipeline(db).runRecords('local_pdf', records);
+
+    // 写库阶段失败的本地记录不会留下附件行：把已落盘的字节尽力删掉，
+    // 避免磁盘上出现数据库看不见的孤儿 PDF。
+    for (final failure in report.failures) {
+      final seed = _seedFor(records, failure.key);
+      if (seed != null && !await db.isRelPathReferenced(seed.relPath)) {
+        try {
+          await store.delete(seed.relPath);
+        } catch (_) {
+          // 删除失败交给设置页的孤儿清理兜底，不改变导入结果。
+        }
+      }
+    }
+
+    final elapsed = DateTime.now().difference(startedAt);
+    final allFailures = [...failures, ...report.failures];
+    final totalFailed = report.failed + failures.length;
+    if (failures.isNotEmpty) {
+      // 不新增表/迁移：只把本批次已有行补全成"含文件级失败"的样子，
+      // 让导入历史里的计数与 message 和报告卡片一致。
+      await db.finishImportRun(
+        report.runId,
+        status: report.abortedReason == null ? 'completed' : 'failed',
+        created: report.created,
+        merged: report.merged,
+        skipped: report.skipped,
+        failed: totalFailed,
+        message: _failureMessage(allFailures),
+      );
+    }
+
+    return ImportReport(
+      runId: report.runId,
+      sourceType: report.sourceType,
+      created: report.created,
+      merged: report.merged,
+      skipped: report.skipped,
+      failed: totalFailed,
+      failures: allFailures,
+      elapsed: elapsed,
+      withPdf: report.withPdf,
+      pdfFailures: report.pdfFailures,
+      abortedReason: report.abortedReason,
+    );
   }
+
+  static AttachmentSeed? _seedFor(List<ImportRecord> records, String key) {
+    for (final record in records) {
+      if (record.sourceKey == key) return record.attachment;
+    }
+    return null;
+  }
+
+  static String _failureMessage(List<ImportFailure> failures) => failures
+      .take(5)
+      .map((f) => '${f.title ?? f.key}: ${f.reason}')
+      .join(' | ');
 
   /// 单个 PDF → 一条导入记录（文件已落盘）。
   Future<ImportRecord> buildRecord(File file, {String? mailto}) async {
     final stored = await store.ingest(file);
-    final inspection =
-        await inspector.inspect(store.absolutePath(stored.relPath));
-    final fileName = p.basenameWithoutExtension(file.path);
+    try {
+      final inspection =
+          await inspector.inspect(store.absolutePath(stored.relPath));
+      final fileName = p.basenameWithoutExtension(file.path);
 
-    final doi = inspection.doi ?? extractDoi(fileName);
-    final arxivId = inspection.arxivId ?? extractArxivId(fileName);
+      final doi = inspection.doi ?? extractDoi(fileName);
+      final arxivId = inspection.arxivId ?? extractArxivId(fileName);
 
-    ImportRecord? enriched;
-    if (doi != null) {
-      enriched = await _resolveDoi(doi, mailto: mailto);
+      ImportRecord? enriched;
+      if (doi != null) {
+        enriched = await _resolveDoi(doi, mailto: mailto);
+      }
+
+      final title = enriched?.title?.trim().isNotEmpty == true
+          ? enriched!.title
+          : fileName.replaceAll(RegExp(r'[_-]+'), ' ').trim();
+
+      final seed = AttachmentSeed(
+        relPath: stored.relPath,
+        sha256: stored.sha256,
+        byteSize: stored.byteSize,
+        originalName: p.basename(file.path),
+        pageCount: inspection.pageCount,
+      );
+
+      final metadataStatus = enriched != null
+          ? (enriched.hasIdentifier ? 'complete' : 'partial')
+          : (doi != null || arxivId != null ? 'partial' : 'none');
+
+      return ImportRecord(
+        sourceType: 'local_pdf',
+        sourceKey: stored.sha256,
+        title: title,
+        abstractText: enriched?.abstractText,
+        doi: enriched?.doi ?? doi,
+        arxivId: enriched?.arxivId ?? arxivId,
+        venue: enriched?.venue,
+        year: enriched?.year,
+        itemType: enriched?.itemType ?? 'article',
+        authors: enriched?.authors ?? const [],
+        tags: const [],
+        metadataStatus: metadataStatus,
+        attachment: seed,
+      );
+    } catch (_) {
+      // 解析/补全失败时这条记录不会产生附件行：删掉本次刚落盘的字节，
+      // 否则磁盘上会留下数据库看不见的孤儿 PDF。
+      // 只删"本次新建"的文件：同一份内容可能已被本批次里更早的文件引用，
+      // 而那条记录要等全部 build 完才写库，此刻还查不到引用关系。
+      try {
+        if (!stored.existed && !await db.isRelPathReferenced(stored.relPath)) {
+          await store.delete(stored.relPath);
+        }
+      } catch (_) {
+        // 清理失败不掩盖原始异常，孤儿清理会兜底。
+      }
+      rethrow;
     }
-
-    final title = enriched?.title?.trim().isNotEmpty == true
-        ? enriched!.title
-        : fileName.replaceAll(RegExp(r'[_-]+'), ' ').trim();
-
-    final seed = AttachmentSeed(
-      relPath: stored.relPath,
-      sha256: stored.sha256,
-      byteSize: stored.byteSize,
-      originalName: p.basename(file.path),
-      pageCount: inspection.pageCount,
-    );
-
-    final metadataStatus = enriched != null
-        ? (enriched.hasIdentifier ? 'complete' : 'partial')
-        : (doi != null || arxivId != null ? 'partial' : 'none');
-
-    return ImportRecord(
-      sourceType: 'local_pdf',
-      sourceKey: stored.sha256,
-      title: title,
-      abstractText: enriched?.abstractText,
-      doi: enriched?.doi ?? doi,
-      arxivId: enriched?.arxivId ?? arxivId,
-      venue: enriched?.venue,
-      year: enriched?.year,
-      itemType: enriched?.itemType ?? 'article',
-      authors: enriched?.authors ?? const [],
-      tags: const [],
-      metadataStatus: metadataStatus,
-      attachment: seed,
-    );
   }
 
   /// 把 PDF 直接挂到指定条目（用户从条目详情页"添加附件"）。

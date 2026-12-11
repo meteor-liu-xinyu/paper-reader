@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -13,6 +14,7 @@ import '../core/page_column.dart';
 import '../data/collab_queries.dart';
 import '../data/database.dart';
 import '../data/library_queries.dart';
+import '../data/local_identity.dart';
 import '../data/models.dart';
 import '../data/mutations.dart';
 import '../providers.dart';
@@ -80,15 +82,31 @@ class ReaderPage extends ConsumerStatefulWidget {
   ConsumerState<ReaderPage> createState() => _ReaderPageState();
 }
 
-class _ReaderPageState extends ConsumerState<ReaderPage> {
+class _ReaderPageState extends ConsumerState<ReaderPage>
+    with WidgetsBindingObserver {
   final PdfViewerController _controller = PdfViewerController();
   final TextEditingController _searchController = TextEditingController();
 
   late final AppDatabase _db;
   Timer? _saveTimer;
   Timer? _tipTimer;
+  Timer? _searchDebounce;
   PdfTextSearcher? _searcher;
   List<PdfOutlineNode> _outline = const [];
+
+  /// 当前用户 id 的缓存。
+  ///
+  /// 不能在 `dispose()` 里 `ref.read`：widget 卸载后 riverpod 会抛 StateError，
+  /// 退出时那次进度落盘会直接失败，并连带跳过系统栏还原与资源释放。
+  /// initState 先取一次，build 里跟着设置刷新（加入小组后身份会变）。
+  int? _userIdCache;
+  int get _userId => _userIdCache ?? kLocalUserId;
+
+  /// PDF 文件在打开前已经不存在（被清理 / 同步中断 / 换机恢复）。
+  bool _fileMissing = false;
+
+  /// 显式跳页后允许把新页贴回目标位置；连续滚动换页不触发。
+  bool _alignAfterJump = false;
 
   int _page = 1;
   int _pageCount = 0;
@@ -142,14 +160,15 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
   String? _pendingGroupName;
   List<({int id, String name})> _writableGroups = const [];
 
-  int get _userId => ref.read(currentUserIdProvider);
-
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _db = ref.read(databaseProvider);
+    _userIdCache = ref.read(currentUserIdProvider);
     _page = widget.initialPage <= 0 ? 1 : widget.initialPage;
-    _loadWritableGroups();
+    _fileMissing = !File(widget.filePath).existsSync();
+    if (!_fileMissing) _loadWritableGroups();
     // 首帧再动系统栏：此时 Scaffold 已挂载，避免和页面转场互相打架。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -158,6 +177,16 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
     _tipTimer = Timer(const Duration(seconds: 5), () {
       if (mounted) setState(() => _tipVisible = false);
     });
+  }
+
+  /// 进入后台/锁屏时立刻落盘：2 秒防抖还没到就被系统回收时，
+  /// 最后翻到的那一页不该丢。
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
+      _persist();
+    }
   }
 
   Future<void> _loadWritableGroups() async {
@@ -178,21 +207,71 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _saveTimer?.cancel();
     _tipTimer?.cancel();
+    _searchDebounce?.cancel();
     _alignTimer?.cancel();
     _searchJumpTimer?.cancel();
     _zoomLabelTimer?.cancel();
-    // 退出时立即落盘，不等防抖。翻页是高频事件，只在此时与静置 2 秒后写。
+    try {
+      // 退出时立即落盘，不等防抖。翻页是高频事件，只在此时与静置 2 秒后写。
+      // 这里用的 `_userId` 是 initState 缓存的 id，不碰 ref（卸载后 ref 会抛错）。
+      _persist();
+      // 恢复系统栏，否则退回文献库还留着全屏状态。
+      unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
+          overlays: SystemUiOverlay.values));
+      _searcher?.removeListener(_onSearchUpdated);
+      _searcher?.dispose();
+      _controller.removeListener(_onViewerChanged);
+      _searchController.dispose();
+    } finally {
+      // 任何清理步骤抛错都不能阻止 super.dispose() —— 否则框架会报
+      // "dispose failed to call super.dispose" 并泄漏 Element。
+      super.dispose();
+    }
+  }
+
+  /// 系统返回 / 顶栏返回的统一处理：先逐层收起浮层，全部收起后才退出。
+  void _handleBack() {
+    if (_pendingQuote != null) {
+      _clearSelection();
+      return;
+    }
+    if (_searchVisible) {
+      _closeSearch();
+      return;
+    }
+    if (_chrome) {
+      _setChrome(false);
+      return;
+    }
+    _exitReader();
+  }
+
+  /// 顶栏返回：直接退出，不经过 PopScope 的逐层收起（用户明确点了返回）。
+  void _exitReader() {
     _persist();
-    // 恢复系统栏，否则退回文献库还留着全屏状态。
-    unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
-        overlays: SystemUiOverlay.values));
-    _searcher?.removeListener(_onSearchUpdated);
-    _searcher?.dispose();
-    _controller.removeListener(_onViewerChanged);
-    _searchController.dispose();
-    super.dispose();
+    Navigator.of(context).pop();
+  }
+
+  void _closeSearch() {
+    _searchDebounce?.cancel();
+    _alignTimer?.cancel();
+    _searcher?.resetTextSearch();
+    _searchController.clear();
+    _controller.invalidate();
+    if (mounted) setState(() => _searchVisible = false);
+  }
+
+  /// 显式跳页：允许落位后把新页贴回目标位置。
+  Future<void> _jumpToPage(int page) async {
+    final target = _pageCount > 0 ? page.clamp(1, _pageCount) : page;
+    if (target < 1) return;
+    if (_page != target) setState(() => _page = target);
+    _alignAfterJump = true;
+    await _controller.goToPage(pageNumber: target);
+    _scheduleSave();
   }
 
   /// 全屏阅读时藏起状态栏/导航栏，把整块屏幕留给页面。
@@ -227,6 +306,14 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
   void _scheduleSave() {
     _saveTimer?.cancel();
     _saveTimer = Timer(const Duration(seconds: 2), _persist);
+  }
+
+  /// 输入防抖：每敲一个字就全文档扫描一次会让 200 页的论文卡住，
+  /// 300ms 内继续输入就取消上一次。
+  void _onSearchInput(String value) {
+    _searchDebounce?.cancel();
+    _searchDebounce =
+        Timer(const Duration(milliseconds: 300), () => _runSearch(value));
   }
 
   void _onSearchUpdated() {
@@ -509,7 +596,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
         userId: _userId,
         onJump: () {
           Navigator.pop(dialogContext);
-          _controller.goToPage(pageNumber: annotation.page);
+          unawaited(_jumpToPage(annotation.page));
         },
       ),
     );
@@ -539,7 +626,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
             },
             onTapAnnotation: (a) {
               Navigator.pop(sheetContext);
-              _controller.goToPage(pageNumber: a.page);
+              unawaited(_jumpToPage(a.page));
               _showAnnotation(a);
             },
           );
@@ -553,6 +640,9 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    // 身份以打开阅读器时的设置为准；设置稍后变化（加入小组）时同步刷新。
+    _userIdCache = ref.read(currentUserIdProvider);
+    if (_fileMissing) return _buildMissingFilePage(theme);
     final settings = ref.watch(settingsProvider).value;
     final inverted = settings?.readerInverted ?? false;
     final railEnabled = settings?.readerMarginRail ?? true;
@@ -615,10 +705,79 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
           onTextSelectionChange: _onTextSelectionChange,
         ),
         pagePaintCallbacks: [_paintAnnotations, _paintSearchMatches],
+        // 加载/失败用应用自己的中文界面，而不是 pdfrx 默认的蓝屏 + 英文堆栈。
+        loadingBannerBuilder: (context, bytesDownloaded, totalBytes) {
+          return Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SizedBox(
+                  width: 28,
+                  height: 28,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2.4,
+                    value: totalBytes != null && totalBytes > 0
+                        ? bytesDownloaded / totalBytes
+                        : null,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text('正在打开 PDF…', style: theme.textTheme.bodySmall),
+              ],
+            ),
+          );
+        },
+        errorBannerBuilder: (context, error, stackTrace, documentRef) {
+          final hint = error is PdfPasswordException
+              ? '该 PDF 受密码保护，暂不支持打开。'
+              : '文件可能已损坏、不完整，或不是标准 PDF。';
+          return Align(
+            alignment: Alignment.center,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(28, 72, 28, 28),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.error_outline,
+                      size: 56, color: theme.colorScheme.error),
+                  const SizedBox(height: 14),
+                  Text('PDF 打开失败', style: theme.textTheme.titleMedium),
+                  const SizedBox(height: 8),
+                  Text(
+                    hint,
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                      height: 1.5,
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  FilledButton(
+                    onPressed: _exitReader,
+                    child: const Text('返回文献库'),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    '可在条目详情页删除该附件后重新添加。',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: theme.colorScheme.outline,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
         onPageChanged: (pageNumber) {
-          setState(() => _page = pageNumber ?? _page);
+          if (pageNumber == null) return;
+          if (pageNumber != _page) setState(() => _page = pageNumber);
           _scheduleSave();
-          _scheduleColumnAlign();
+          // 只有显式跳页才回贴目标位置；连续滚动跨越页边界时对齐会
+          // 把人从"刚滚到的下半页"拽回页顶，等于每页跳半屏。
+          if (_alignAfterJump) {
+            _alignAfterJump = false;
+            _scheduleColumnAlign();
+          }
         },
         onGeneralTap: (context, controller, details) {
           if (details.type == PdfViewerGeneralTapType.doubleTap) {
@@ -713,45 +872,92 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
       );
     }
 
-    return Scaffold(
-      // 工具栏改成浮层之后，页面本身铺满屏幕，不再被 AppBar 挤掉一截。
-      backgroundColor:
-          inverted ? Colors.white : theme.colorScheme.surfaceContainerHighest,
-      body: Stack(
-        fit: StackFit.expand,
-        children: [
-          viewer,
-          Align(
-            alignment: Alignment.topCenter,
-            child: IgnorePointer(
-              ignoring: !_chrome,
-              child: AnimatedSlide(
-                offset: _chrome ? Offset.zero : const Offset(0, -0.3),
-                duration: const Duration(milliseconds: 180),
-                curve: Curves.easeOut,
-                child: AnimatedOpacity(
-                  opacity: _chrome ? 1 : 0,
-                  duration: const Duration(milliseconds: 150),
-                  child: _buildTopBar(theme),
+    return PopScope(
+      // 有浮层（搜索 / 选区 / 工具栏）时先收浮层，全部收起后才退出。
+      canPop: !_searchVisible && _pendingQuote == null && !_chrome,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        _handleBack();
+      },
+      child: Scaffold(
+        // 工具栏改成浮层之后，页面本身铺满屏幕，不再被 AppBar 挤掉一截。
+        backgroundColor: inverted
+            ? Colors.white
+            : theme.colorScheme.surfaceContainerHighest,
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+            viewer,
+            Align(
+              alignment: Alignment.topCenter,
+              child: IgnorePointer(
+                ignoring: !_chrome,
+                child: AnimatedSlide(
+                  offset: _chrome ? Offset.zero : const Offset(0, -0.3),
+                  duration: const Duration(milliseconds: 180),
+                  curve: Curves.easeOut,
+                  child: AnimatedOpacity(
+                    opacity: _chrome ? 1 : 0,
+                    duration: const Duration(milliseconds: 150),
+                    child: _buildTopBar(theme),
+                  ),
                 ),
               ),
             ),
-          ),
-          Align(
-            alignment: Alignment.bottomCenter,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                // 选字工具条与搜索面板都不依赖工具栏显隐，避免选完字还得先叫出工具栏。
-                if (_pendingQuote != null) _buildAnnotationBar(theme),
-                if (_searchVisible) _buildSearchPanel(theme),
-                if (_chrome && _pendingQuote == null)
-                  _buildBottomBar(theme, annotationCount),
-                if (_tipVisible && !_chrome) _buildTip(theme),
-              ],
+            Align(
+              alignment: Alignment.bottomCenter,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  // 选字工具条与搜索面板都不依赖工具栏显隐，避免选完字还得先叫出工具栏。
+                  if (_pendingQuote != null) _buildAnnotationBar(theme),
+                  if (_searchVisible) _buildSearchPanel(theme),
+                  if (_chrome && _pendingQuote == null)
+                    _buildBottomBar(theme, annotationCount),
+                  if (_tipVisible && !_chrome) _buildTip(theme),
+                ],
+              ),
             ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 文件不在了（被清理 / 同步中断 / 换机恢复）时的兜底页。
+  ///
+  /// 之前这里会直接交给 pdfrx，用户看到的是整屏蓝色 + 英文堆栈，
+  /// 而且工具栏默认隐藏，连返回都要先猜一下点屏幕。
+  Widget _buildMissingFilePage(ThemeData theme) {
+    return Scaffold(
+      appBar: AppBar(title: Text(widget.title)),
+      body: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(28),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.picture_as_pdf_outlined,
+                  size: 64, color: theme.colorScheme.outline),
+              const SizedBox(height: 16),
+              Text('PDF 文件已不存在', style: theme.textTheme.titleMedium),
+              const SizedBox(height: 8),
+              Text(
+                '文件可能已被清理或同步中断。请返回条目详情页重新添加 PDF。',
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                  height: 1.5,
+                ),
+              ),
+              const SizedBox(height: 24),
+              FilledButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('返回文献库'),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
@@ -777,7 +983,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
             IconButton(
               tooltip: '返回',
               icon: const Icon(Icons.arrow_back),
-              onPressed: () => Navigator.of(context).maybePop(),
+              onPressed: _exitReader,
             ),
             Expanded(
               child: Text(
@@ -974,13 +1180,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
     );
   }
 
-  Future<void> _goToPage(int target) async {
-    final clamped = _pageCount > 0 ? target.clamp(1, _pageCount) : target;
-    if (clamped < 1) return;
-    if (_page != clamped) setState(() => _page = clamped);
-    await _controller.goToPage(pageNumber: clamped);
-    _scheduleSave();
-  }
+  Future<void> _goToPage(int target) => _jumpToPage(target);
 
   bool _isLandscape(Size size) => size.width > size.height;
 
@@ -1552,9 +1752,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
     if (result == null) return;
     final target = _pageCount > 0 ? result.clamp(1, _pageCount) : result;
     if (target < 1) return;
-    setState(() => _page = target);
-    await _controller.goToPage(pageNumber: target);
-    _scheduleSave();
+    await _jumpToPage(target);
   }
 
   Widget _buildSearchPanel(ThemeData theme) {
@@ -1563,22 +1761,25 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
     final total = searcher?.matches.length ?? 0;
     final current = total == 0 ? 0 : ((searcher?.currentIndex ?? 0) + 1);
     final Widget status;
+    Widget statusText(String text) => Text(
+          text,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.labelSmall,
+        );
     if (_searchError != null) {
-      status = Text(_searchError!, style: theme.textTheme.labelSmall);
+      status = statusText(_searchError!);
     } else if (keyword.isEmpty) {
       status = const SizedBox.shrink();
     } else if (searcher != null && searcher.isSearching) {
       final totalPages = searcher.totalPageCount;
-      status = Text(
-        totalPages == null
-            ? '搜索中…'
-            : '搜索中 ${searcher.searchingPageNumber}/$totalPages',
-        style: theme.textTheme.labelSmall,
+      status = statusText(
+        totalPages == null ? '搜索中…' : '搜索中 ${searcher.searchingPageNumber}/$totalPages',
       );
     } else if (total == 0) {
-      status = Text('无结果', style: theme.textTheme.labelSmall);
+      status = statusText('无结果');
     } else {
-      status = Text('$current / $total', style: theme.textTheme.labelSmall);
+      status = statusText('$current / $total');
     }
 
     return Container(
@@ -1606,10 +1807,10 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
                   border: InputBorder.none,
                   isDense: true,
                 ),
-                onChanged: _runSearch,
+                onChanged: _onSearchInput,
               ),
             ),
-            status,
+            Flexible(child: status),
             IconButton(
               icon: const Icon(Icons.keyboard_arrow_up),
               onPressed: total == 0 ? null : () => _jumpRelative(-1),
@@ -1623,12 +1824,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage> {
             IconButton(
               icon: const Icon(Icons.close),
               iconSize: 20,
-              onPressed: () {
-                _alignTimer?.cancel();
-                _searcher?.resetTextSearch();
-                _controller.invalidate();
-                setState(() => _searchVisible = false);
-              },
+              onPressed: _closeSearch,
             ),
           ],
         ),

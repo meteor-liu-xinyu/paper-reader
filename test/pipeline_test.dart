@@ -1,12 +1,17 @@
+import 'dart:io';
+
 import 'package:drift/drift.dart' hide isNull;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:paper_reader/data/database.dart';
+import 'package:paper_reader/data/file_store.dart';
 import 'package:paper_reader/data/library_queries.dart';
 import 'package:paper_reader/data/models.dart';
 import 'package:paper_reader/data/mutations.dart';
 import 'package:paper_reader/import/import_record.dart';
 import 'package:paper_reader/import/pdf_download.dart';
+import 'package:paper_reader/import/pdf_import_service.dart';
+import 'package:paper_reader/import/pdf_inspector.dart';
 import 'package:paper_reader/import/pipeline.dart';
 
 /// 假的全文下载器：只验证管道的编排（下不下、下失败怎么办），不碰网络。
@@ -28,6 +33,23 @@ class _FakeFetcher implements PdfFetcher {
     lastHeaders = headers;
     lastName = name;
     return result;
+  }
+}
+
+/// 第 N 次解析抛错，用来验证本地 PDF 批量导入的逐文件容错。
+class _FlakyInspector extends PdfInspector {
+  _FlakyInspector({required this.throwOnCall});
+
+  final int throwOnCall;
+  int calls = 0;
+
+  @override
+  Future<PdfInspection> inspect(String absolutePath) async {
+    calls++;
+    if (calls == throwOnCall) {
+      throw const FormatException('该 PDF 无法解析');
+    }
+    return const PdfInspection(pageCount: 4);
   }
 }
 
@@ -298,6 +320,109 @@ void main() {
             .attachmentCount,
         0,
       );
+    });
+  });
+
+  group('增量落库与取消', () {
+    test('逐条 flush：流中断时已完成条目已入库，报告计数正确', () async {
+      final savedAt = <int>[];
+      Stream<ImportRecord> interrupted() async* {
+        yield meta(key: '10.1000/i1', title: 'I1', doi: '10.1000/i1');
+        // 生成器恢复时上一条的 flush 已经完成：此时库里应能看到它。
+        savedAt.add(await db.countAll());
+        yield meta(key: '10.1000/i2', title: 'I2', doi: '10.1000/i2');
+        savedAt.add(await db.countAll());
+        throw StateError('模拟取数流中断');
+      }
+
+      final report = await ImportPipeline(db).runStream('doi', interrupted());
+
+      expect(savedAt, [1, 2]);
+      expect(report.created, 2);
+      expect(report.abortedReason, isA<String>());
+      expect(await db.countAll(), 2);
+
+      final run = (await db.watchImportRuns().first).single;
+      expect(run.status, 'failed');
+      expect(run.createdCount, 2);
+    });
+
+    test('取消：停止后续记录，已 flush 的条目保留且不回滚', () async {
+      var cancel = false;
+      final records = [
+        for (var i = 0; i < 5; i++)
+          meta(key: '10.1000/x$i', title: 'X$i', doi: '10.1000/x$i'),
+      ];
+
+      final report = await ImportPipeline(
+        db,
+        isCancelled: () => cancel,
+        onProgress: (progress) {
+          if (progress.processed >= 2) cancel = true;
+        },
+      ).runRecords('doi', records);
+
+      expect(report.created, 2);
+      expect(report.abortedReason, contains('取消'));
+      expect(await db.countAll(), 2);
+      expect(
+        (await db.watchItemSummaries(const ItemQuery()).first).length,
+        2,
+      );
+
+      final run = (await db.watchImportRuns().first).single;
+      expect(run.status, 'cancelled');
+      expect(run.createdCount, 2);
+    });
+  });
+
+  group('本地 PDF 批量导入：逐文件容错', () {
+    late Directory tmp;
+    late FileStore store;
+
+    setUp(() async {
+      tmp = await Directory.systemTemp.createTemp('pipeline_pdf_');
+      store = FileStore(tmp);
+    });
+
+    tearDown(() async {
+      if (await tmp.exists()) await tmp.delete(recursive: true);
+    });
+
+    File pdfFile(String name, List<int> bytes) =>
+        File('${tmp.path}/$name')..writeAsBytesSync(bytes);
+
+    test('单个文件解析失败不影响其余文件，失败文件的字节被清理', () async {
+      final alpha = pdfFile('alpha.pdf', [0x25, 0x50, 0x44, 0x46, 1]);
+      final broken = pdfFile('broken.pdf', [0x25, 0x50, 0x44, 0x46, 2]);
+      final gamma = pdfFile('gamma.pdf', [0x25, 0x50, 0x44, 0x46, 3]);
+      // 第 2 次 inspect 抛错：模拟单个 PDF 损坏/解析崩溃。
+      final service = PdfImportService(
+        db: db,
+        store: store,
+        inspector: _FlakyInspector(throwOnCall: 2),
+      );
+
+      final progress = <(int, int, String)>[];
+      final report = await service.importFiles(
+        [alpha, broken, gamma],
+        onProgress: (done, total, fileName) =>
+            progress.add((done, total, fileName)),
+      );
+
+      // 另外两个照常入库（只有文件、没有元数据 → 孤儿附件），失败只记一条。
+      expect(report.created, 2);
+      expect(report.failed, 1);
+      expect(report.failures.single.title, 'broken.pdf');
+      expect(report.failures.single.reason, contains('文件导入失败'));
+
+      // 进度：每个文件开始前回调一次，收尾再回调一次。
+      expect(progress.map((p) => p.$1), [0, 1, 2, 3]);
+      expect(progress[1].$3, 'broken.pdf');
+      expect(progress.last.$2, 3);
+
+      // 解析失败的文件不会产生附件行，其字节也不该留在磁盘上变成隐形孤儿。
+      expect(await service.findOrphans(), isEmpty);
     });
   });
 }

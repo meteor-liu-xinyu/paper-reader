@@ -65,7 +65,9 @@ class GroupsPage extends ConsumerWidget {
                     '${g.itemCount} 篇',
                     if (ref.watch(collabLinkProvider)?.groupId == g.id)
                       '局域网协作中'
-                    else
+                    // 邀请码只属于组主：成员的本地行是同步占位符（SYNC-x），
+                    // 显示出来会让人以为拿这个码能拉人进来。
+                    else if (g.iAmOwner)
                       '邀请码 ${g.inviteCode}',
                   ].join(' · ')),
                   isThreeLine: false,
@@ -242,9 +244,35 @@ class GroupDetailPage extends ConsumerStatefulWidget {
 class _GroupDetailPageState extends ConsumerState<GroupDetailPage> {
   @override
   Widget build(BuildContext context) {
-    final groups = ref.watch(myGroupsProvider).value ?? const <GroupSummary>[];
+    final groupsAsync = ref.watch(myGroupsProvider);
+    final groups = groupsAsync.value ?? const <GroupSummary>[];
     final group = groups.where((g) => g.id == widget.groupId).firstOrNull;
     if (group == null) {
+      // 刚 push 进来时流可能还没吐第一帧，直接说"小组不存在"会闪一下。
+      if (groupsAsync.isLoading) {
+        return Scaffold(
+          appBar: AppBar(),
+          body: const Center(child: CircularProgressIndicator()),
+        );
+      }
+      if (groupsAsync.hasError) {
+        return Scaffold(
+          appBar: AppBar(),
+          body: Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text('加载小组失败：${groupsAsync.error}'),
+                const SizedBox(height: 12),
+                OutlinedButton(
+                  onPressed: () => ref.invalidate(myGroupsProvider),
+                  child: const Text('重试'),
+                ),
+              ],
+            ),
+          ),
+        );
+      }
       return Scaffold(
           appBar: AppBar(), body: const Center(child: Text('小组不存在或已退出')));
     }
@@ -256,23 +284,27 @@ class _GroupDetailPageState extends ConsumerState<GroupDetailPage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(group.name),
-              Text('邀请码 ${group.inviteCode}',
+              Text(
+                  group.iAmOwner
+                      ? '邀请码 ${group.inviteCode}'
+                      : '由组主发起 · 邀请码由组主提供',
                   style: Theme.of(context).textTheme.labelSmall),
             ],
           ),
           actions: [
-            IconButton(
-              tooltip: '复制邀请码',
-              icon: const Icon(Icons.copy_all_outlined),
-              onPressed: () async {
-                await Clipboard.setData(
-                    ClipboardData(text: group.inviteCode));
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('邀请码已复制')));
-                }
-              },
-            ),
+            if (group.iAmOwner)
+              IconButton(
+                tooltip: '复制邀请码',
+                icon: const Icon(Icons.copy_all_outlined),
+                onPressed: () async {
+                  await Clipboard.setData(
+                      ClipboardData(text: group.inviteCode));
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('邀请码已复制')));
+                  }
+                },
+              ),
             PopupMenuButton<String>(
               tooltip: '更多',
               onSelected: (v) =>

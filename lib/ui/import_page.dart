@@ -60,6 +60,21 @@ class _ImportPageState extends ConsumerState<ImportPage> {
 
   bool get _fetchPdf => ref.read(settingsProvider).value?.importFetchPdf ?? true;
 
+  /// 进度文案：查询阶段报已取到条数；导入阶段有 total 时显示
+  /// 「正在导入 3/20：xxx.pdf」，没有 total（在线导入按流消费）时退回计数。
+  String get _progressLabel {
+    if (_querying) return '正在查询…已取到 $_fetched 条';
+    final progress = _progress;
+    if (progress == null) return '正在导入…';
+    final total = progress.total;
+    final name = progress.current ?? '';
+    if (total == null || total <= 0) {
+      return '已处理 ${progress.processed} 条${name.isEmpty ? '' : '：$name'}';
+    }
+    final current = (progress.processed + 1).clamp(1, total).toInt();
+    return '正在导入 $current/$total${name.isEmpty ? '' : '：$name'}';
+  }
+
   /// 查询：只调用适配器取数，不写库。取完把结果抖到预览页挑选。
   Future<void> _query(SourceAdapter adapter) async {
     if (_running || _querying) return;
@@ -185,7 +200,18 @@ class _ImportPageState extends ConsumerState<ImportPage> {
     final settings = ref.read(settingsProvider).value;
     await _run(() async {
       final service = await ref.read(pdfImportServiceProvider.future);
-      return service.importFiles(paths, mailto: settings?.mailto);
+      return service.importFiles(
+        paths,
+        mailto: settings?.mailto,
+        onProgress: (done, total, fileName) {
+          if (!mounted) return;
+          setState(() => _progress = ImportProgress(
+                processed: done,
+                total: total,
+                current: fileName,
+              ));
+        },
+      );
     });
   }
 
@@ -203,12 +229,7 @@ class _ImportPageState extends ConsumerState<ImportPage> {
             const LinearProgressIndicator(),
             const SizedBox(height: 8),
             Text(
-              _querying
-                  ? '正在查询…已取到 $_fetched 条'
-                  : _progress == null
-                      ? '正在导入…'
-                      : '已处理 ${_progress!.processed} 条'
-                          '${_progress!.current == null ? '' : '：${_progress!.current}'}',
+              _progressLabel,
               style: Theme.of(context).textTheme.bodySmall,
             ),
             const SizedBox(height: 16),
@@ -428,33 +449,54 @@ class _ReportCard extends StatelessWidget {
 
   final ImportReport report;
 
+  /// 明细最多列这么多条，其余折成"另有 N 条"。
+  static const int _maxDetail = 5;
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final failed = report.failed > 0;
     final pdfGap = report.pdfFailures.isNotEmpty;
+    // 取消与"出错中止"共用 abortedReason；前缀是管道约定（见 ImportPipeline）。
+    final cancelled = report.abortedReason?.startsWith('导入已取消') ?? false;
+
+    final Color background;
+    final Color foreground;
+    if (failed) {
+      background = scheme.errorContainer;
+      foreground = scheme.onErrorContainer;
+    } else if (cancelled) {
+      background = scheme.secondaryContainer;
+      foreground = scheme.onSecondaryContainer;
+    } else if (pdfGap) {
+      background = scheme.tertiaryContainer;
+      foreground = scheme.onTertiaryContainer;
+    } else {
+      background = scheme.secondaryContainer;
+      foreground = scheme.onSecondaryContainer;
+    }
+
     return _Banner(
-      color: failed
-          ? scheme.errorContainer
-          : pdfGap
-              ? scheme.tertiaryContainer
-              : scheme.secondaryContainer,
-      textColor: failed
-          ? scheme.onErrorContainer
-          : pdfGap
-              ? scheme.onTertiaryContainer
-              : scheme.onSecondaryContainer,
+      color: background,
+      textColor: foreground,
       text: [
-        '导入完成（${report.elapsed.inMilliseconds} ms）',
+        cancelled
+            ? '导入已取消（${report.elapsed.inMilliseconds} ms）'
+            : '导入完成（${report.elapsed.inMilliseconds} ms）',
         report.summary,
-        if (report.abortedReason != null) '批次中断：${report.abortedReason}',
-        for (final f in report.failures.take(3)) '· ${f.title ?? f.key}：${f.reason}',
-        if (report.failures.length > 3) '· 另有 ${report.failures.length - 3} 条失败',
-        if (pdfGap) '以下条目只导入了元数据（全文未获取）：',
-        for (final f in report.pdfFailures.take(3))
+        if (report.abortedReason != null && !cancelled)
+          '批次中断：${report.abortedReason}',
+        if (cancelled && report.abortedReason != null) report.abortedReason!,
+        if (report.failures.isNotEmpty) '以下条目导入失败：',
+        for (final f in report.failures.take(_maxDetail))
           '· ${f.title ?? f.key}：${f.reason}',
-        if (report.pdfFailures.length > 3)
-          '· 另有 ${report.pdfFailures.length - 3} 篇未取到全文',
+        if (report.failures.length > _maxDetail)
+          '· 另有 ${report.failures.length - _maxDetail} 条失败',
+        if (pdfGap) '以下条目只导入了元数据（全文未获取）：',
+        for (final f in report.pdfFailures.take(_maxDetail))
+          '· ${f.title ?? f.key}：${f.reason}',
+        if (report.pdfFailures.length > _maxDetail)
+          '· 另有 ${report.pdfFailures.length - _maxDetail} 篇未取到全文',
       ].join('\n'),
     );
   }
@@ -493,22 +535,56 @@ class _RunTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final time = run.startedAt;
-    return ListTile(
-      contentPadding: EdgeInsets.zero,
-      dense: true,
-      title: Text(
-        '${run.sourceType} · ${run.createdCount} 新建 / ${run.mergedCount} 合并 / '
-        '${run.skippedCount} 跳过 / ${run.failedCount} 失败',
-        style: Theme.of(context).textTheme.bodySmall,
+    final title = '${run.sourceType} · ${run.createdCount} 新建 / '
+        '${run.mergedCount} 合并 / ${run.skippedCount} 跳过 / '
+        '${run.failedCount} 失败';
+    final subtitle = '${time.year}-${time.month.toString().padLeft(2, '0')}-'
+        '${time.day.toString().padLeft(2, '0')} '
+        '${time.hour.toString().padLeft(2, '0')}:'
+        '${time.minute.toString().padLeft(2, '0')} · ${run.status}';
+    final message = run.message?.trim();
+
+    // 失败明细以前只存在于内存报告里；批次的 message 已落库（失败原因摘要），
+    // 在历史里展开就能回看，无需新增表。
+    if (message == null || message.isEmpty) {
+      return ListTile(
+        contentPadding: EdgeInsets.zero,
+        dense: true,
+        title: Text(title, style: Theme.of(context).textTheme.bodySmall),
+        subtitle:
+            Text(subtitle, style: Theme.of(context).textTheme.labelSmall),
+        trailing: Icon(_statusIcon(run.status), size: 16),
+      );
+    }
+
+    return ExpansionTile(
+      tilePadding: EdgeInsets.zero,
+      childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      title: Row(
+        children: [
+          Expanded(
+            child: Text(title,
+                style: Theme.of(context).textTheme.bodySmall),
+          ),
+          Icon(_statusIcon(run.status), size: 16),
+        ],
       ),
-      subtitle: Text(
-        '${time.year}-${time.month.toString().padLeft(2, '0')}-${time.day.toString().padLeft(2, '0')} '
-        '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')} · ${run.status}',
-        style: Theme.of(context).textTheme.labelSmall,
-      ),
-      trailing: run.status == 'completed'
-          ? const Icon(Icons.check_circle_outline, size: 16)
-          : const Icon(Icons.error_outline, size: 16),
+      subtitle: Text(subtitle, style: Theme.of(context).textTheme.labelSmall),
+      children: [
+        Align(
+          alignment: Alignment.centerLeft,
+          child: Text(
+            message,
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(height: 1.5),
+          ),
+        ),
+      ],
     );
   }
+
+  static IconData _statusIcon(String status) => switch (status) {
+        'completed' => Icons.check_circle_outline,
+        'cancelled' => Icons.pause_circle_outline,
+        _ => Icons.error_outline,
+      };
 }

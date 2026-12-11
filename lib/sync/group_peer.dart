@@ -11,15 +11,27 @@ import '../data/file_store.dart';
 import 'collab_link.dart';
 import 'group_data.dart';
 
+/// 协作失败类别：让界面的处理决定（重试 / 结束协作 / 提示改地址）不必
+/// 解析中文消息。`refused` 与 `timeout` 都是网络层问题（可重试/改地址），
+/// `unauthorized`/`forbidden` 是身份问题（继续重试没有意义）。
+enum CollabFailure { refused, timeout, unauthorized, forbidden, other }
+
 /// 协作失败。消息直接面向用户，不做技术包装。
 class CollabException implements Exception {
-  CollabException(this.message, {this.statusCode});
+  CollabException(
+    this.message, {
+    this.statusCode,
+    this.failure = CollabFailure.other,
+  });
 
   final String message;
 
   /// HTTP 状态码。401 表示"邀请码失效 / 已被移出小组"，
   /// 与网络不可达要分开处理——后者会自动重试，前者应当结束协作。
   final int? statusCode;
+
+  /// 失败类别，供 UI 决定下一步动作。
+  final CollabFailure failure;
 
   @override
   String toString() => message;
@@ -86,6 +98,15 @@ class GroupPeer {
   int localUserId;
 
   static const defaultPort = 8787;
+
+  /// 单轮 HTTP 请求的超时。半死 TCP（对端拔网线/休眠）不会主动发 RST，
+  /// 没有超时的话 `roundTrip` 会永远挂在这一步，协作界面也就永远"忙"。
+  static const _requestTimeout = Duration(seconds: 30);
+
+  /// 文件传输单独放宽：大 PDF 在慢速 Wi-Fi 上 30 秒传不完是正常的。
+  static const _fileTimeout = Duration(seconds: 120);
+
+  static const _connectTimeout = Duration(seconds: 6);
 
   /// 把用户输入（`192.168.1.5`、`192.168.1.5:8787`、`http://…`）规范化为基地址。
   static Uri parseAddress(String input) {
@@ -399,8 +420,7 @@ class GroupPeer {
     if (rows is! List) return 0;
 
     var downloaded = 0;
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 8);
+    final client = HttpClient()..connectionTimeout = _connectTimeout;
     try {
       for (final raw in rows) {
         if (raw is! Map) continue;
@@ -418,7 +438,7 @@ class GroupPeer {
         request.headers.set('x-collab-code', code);
         request.headers.set('x-collab-device', uuid);
         final response =
-            await request.close().timeout(const Duration(seconds: 30));
+            await request.close().timeout(_fileTimeout);
         if (response.statusCode == HttpStatus.notFound) {
           // 行在、文件不在：主机那边可能还没补齐。跳过，不打断这一轮，
           // 下一轮再试——比让整个组卡在一个坏引用上要好。
@@ -429,11 +449,16 @@ class GroupPeer {
         if (response.statusCode != HttpStatus.ok) {
           await response.drain<void>();
           await _deleteQuietly(temp);
-          throw CollabException('下载 $rel 失败（HTTP ${response.statusCode}）');
+          throw CollabException(
+            '下载 $rel 失败（HTTP ${response.statusCode}）',
+            statusCode: response.statusCode,
+            failure: _httpFailure(response.statusCode),
+          );
         }
         final sink = temp.openWrite();
         try {
-          await response.pipe(sink);
+          // 文件体单独放宽超时，但仍是有限等待：半死 TCP 不能拖死整轮。
+          await response.pipe(sink).timeout(_fileTimeout);
         } catch (_) {
           await _deleteQuietly(temp);
           rethrow;
@@ -441,6 +466,13 @@ class GroupPeer {
         await temp.rename(target.path);
         downloaded++;
       }
+    } on SocketException catch (e) {
+      throw CollabException(_socketMessage(e, base),
+          failure: _socketFailure(e));
+    } on TimeoutException {
+      throw CollabException('下载超时：${_fileTimeout.inSeconds} 秒内没传完，'
+          '对方可能已经离开',
+          failure: CollabFailure.timeout);
     } finally {
       client.close(force: true);
     }
@@ -455,8 +487,7 @@ class GroupPeer {
   }) async {
     if (rels is! List || rels.isEmpty) return 0;
     var uploaded = 0;
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 8);
+    final client = HttpClient()..connectionTimeout = _connectTimeout;
     try {
       for (final raw in rels) {
         if (raw is! String || raw.contains('..')) continue;
@@ -469,15 +500,25 @@ class GroupPeer {
         request.headers.set('x-collab-device', uuid);
         request.headers.contentType = ContentType('application', 'pdf');
         request.contentLength = await file.length();
-        await request.addStream(file.openRead());
-        final response =
-            await request.close().timeout(const Duration(seconds: 60));
+        await request.addStream(file.openRead()).timeout(_fileTimeout);
+        final response = await request.close().timeout(_fileTimeout);
         await response.drain<void>();
         if (response.statusCode != HttpStatus.ok) {
-          throw CollabException('上传 $raw 失败（HTTP ${response.statusCode}）');
+          throw CollabException(
+            '上传 $raw 失败（HTTP ${response.statusCode}）',
+            statusCode: response.statusCode,
+            failure: _httpFailure(response.statusCode),
+          );
         }
         uploaded++;
       }
+    } on SocketException catch (e) {
+      throw CollabException(_socketMessage(e, base),
+          failure: _socketFailure(e));
+    } on TimeoutException {
+      throw CollabException('上传超时：${_fileTimeout.inSeconds} 秒内没传完，'
+          '对方可能已经离开',
+          failure: CollabFailure.timeout);
     } finally {
       client.close(force: true);
     }
@@ -492,33 +533,35 @@ class GroupPeer {
     String? code,
     String? uuid,
   }) async {
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 6);
+    final client = HttpClient()..connectionTimeout = _connectTimeout;
     try {
       final request = await client
           .getUrl(base.replace(path: path))
           .timeout(const Duration(seconds: 10));
       if (code != null) request.headers.set('x-collab-code', code);
       if (uuid != null) request.headers.set('x-collab-device', uuid);
-      final response =
-          await request.close().timeout(const Duration(seconds: 40));
+      final response = await request.close().timeout(_requestTimeout);
       final text = await utf8.decoder
           .bind(response)
           .join()
-          .timeout(const Duration(seconds: 40));
+          .timeout(_requestTimeout);
       if (response.statusCode != HttpStatus.ok) {
         throw CollabException(_errorText(response.statusCode, text),
-            statusCode: response.statusCode);
+            statusCode: response.statusCode,
+            failure: _httpFailure(response.statusCode));
       }
       final decoded = jsonDecode(text);
       if (decoded is! Map<String, dynamic>) {
         throw CollabException('响应不是 JSON 对象');
       }
       return decoded;
-    } on SocketException {
-      throw CollabException('连不上 $base，确认两台设备在同一 Wi-Fi、对方已开启协作');
+    } on SocketException catch (e) {
+      throw CollabException(_socketMessage(e, base),
+          failure: _socketFailure(e));
     } on TimeoutException {
-      throw CollabException('连接超时，对方可能已经离开');
+      throw CollabException('连接超时：主机 ${_requestTimeout.inSeconds} 秒无响应，'
+          '对方可能已经离开或被防火墙拦截',
+          failure: CollabFailure.timeout);
     } finally {
       client.close(force: true);
     }
@@ -531,8 +574,7 @@ class GroupPeer {
     required String code,
     String? uuid,
   }) async {
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 6);
+    final client = HttpClient()..connectionTimeout = _connectTimeout;
     try {
       final request = await client
           .postUrl(base.replace(path: path))
@@ -542,38 +584,85 @@ class GroupPeer {
       request.headers.set('x-collab-code', code);
       if (uuid != null) request.headers.set('x-collab-device', uuid);
       request.write(jsonEncode(body));
-      final response =
-          await request.close().timeout(const Duration(seconds: 40));
+      final response = await request.close().timeout(_requestTimeout);
       final text = await utf8.decoder
           .bind(response)
           .join()
-          .timeout(const Duration(seconds: 40));
+          .timeout(_requestTimeout);
       if (response.statusCode != HttpStatus.ok) {
         throw CollabException(_errorText(response.statusCode, text),
-            statusCode: response.statusCode);
+            statusCode: response.statusCode,
+            failure: _httpFailure(response.statusCode));
       }
       final decoded = jsonDecode(text);
       if (decoded is! Map<String, dynamic>) {
         throw CollabException('响应不是 JSON 对象');
       }
       return decoded;
-    } on SocketException {
-      throw CollabException('连接中断，对方可能已停止协作');
+    } on SocketException catch (e) {
+      throw CollabException(_socketMessage(e, base),
+          failure: _socketFailure(e));
+    } on TimeoutException {
+      throw CollabException('连接超时：主机 ${_requestTimeout.inSeconds} 秒无响应，'
+          '对方可能已经离开或被防火墙拦截',
+          failure: CollabFailure.timeout);
     } finally {
       client.close(force: true);
     }
   }
 
+  /// 把 SDK 的网络异常翻译成用户能据此行动的提示。
+  /// "连接被拒"意味着地址/端口/主机开关有问题（改地址或让组主开协作），
+  /// 与"超时"（网络在但对方不响应）是两种不同的处置。
+  String _socketMessage(SocketException e, Uri base) {
+    if (_socketFailure(e) == CollabFailure.refused) {
+      return '连接被拒绝：${base.host}:${base.port} 上没有协作主机在监听。'
+          '确认对方已开启协作、地址与端口正确';
+    }
+    return '连不上 $base，确认两台设备在同一 Wi-Fi、对方已开启协作';
+  }
+
+  CollabFailure _socketFailure(SocketException e) {
+    final code = e.osError?.errorCode;
+    // Windows 上同一语义有两个错误码：WSAECONNREFUSED = 10061，
+    // ERROR_CONNECTION_REFUSED = 1225（本地化系统上报后者，消息也被
+    // 本地化，英文 contains 不可靠）；POSIX 是 ECONNREFUSED = 111。
+    final refused = code == 10061 ||
+        code == 1225 ||
+        code == 111 ||
+        e.message.toLowerCase().contains('refused') ||
+        e.message.contains('拒绝');
+    return refused ? CollabFailure.refused : CollabFailure.other;
+  }
+
+  CollabFailure _httpFailure(int status) => switch (status) {
+        HttpStatus.unauthorized => CollabFailure.unauthorized,
+        HttpStatus.forbidden => CollabFailure.forbidden,
+        HttpStatus.requestTimeout => CollabFailure.timeout,
+        _ => CollabFailure.other,
+      };
+
   String _errorText(int status, String body) {
+    String? decoded;
     try {
-      final decoded = jsonDecode(body);
-      if (decoded is Map && decoded['error'] is String) {
-        return decoded['error'] as String;
+      final value = jsonDecode(body);
+      if (value is Map && value['error'] is String) {
+        decoded = value['error'] as String;
       }
     } catch (_) {
-      // 非 JSON 错误体，退回状态码。
+      // 非 JSON 错误体，退回状态码分类。
     }
-    return 'HTTP $status';
+    // 401/403 单独标注：这两类不是网络抖动，继续重试没有意义。
+    switch (status) {
+      case HttpStatus.unauthorized:
+        return '认证失败（HTTP 401）：${decoded ?? '邀请码失效或你已被移出小组'}';
+      case HttpStatus.forbidden:
+        return '访问被拒绝（HTTP 403）：${decoded ?? '可能你已被移出小组'}';
+      case HttpStatus.requestEntityTooLarge:
+        return '主机拒绝接收：${decoded ?? '内容超过大小上限'}（HTTP 413）';
+      default:
+        return decoded ?? 'HTTP $status';
+    }
   }
 
   Future<void> _deleteQuietly(File file) async {

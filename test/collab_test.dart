@@ -68,7 +68,7 @@ void main() {
       expect(await db.joinGroupByCode('WRONG1', userId: me2.id), isNull);
     });
 
-    test('被移出后可凭邀请码重新加入（墓碑必须被清掉）', () async {
+    test('被移出后不能凭邀请码重新加入（墓碑不复活）', () async {
       final gid = await db.createGroup('精读组');
       final code = (await (db.select(db.readingGroups)
               ..where((t) => t.id.equals(gid)))
@@ -79,12 +79,17 @@ void main() {
       expect(await db.revokeMember(gid, me2.id, kLocalUserId), isTrue);
       expect((await db.watchGroupMembers(gid).first).length, 1);
 
-      // 重新加入：revoked_at 必须置回 NULL，否则 join 静默失效。
-      expect(await db.joinGroupByCode(code, userId: me2.id), gid);
+      // 撤销是组主的决定：邀请码只是准入凭证，不能把墓碑翻回来。
+      // 返回 null 与"邀请码错误"同口径，调用方只需处理"没加入成功"。
+      expect(await db.joinGroupByCode(code, userId: me2.id), isNull,
+          reason: '邀请码不能替组主撤回移除决定');
       final members = await db.watchGroupMembers(gid).first;
-      expect(members, hasLength(2));
-      expect(members.any((m) => m.userId == me2.id), isTrue,
-          reason: '重新加入后成员行必须活跃');
+      expect(members, hasLength(1));
+      expect(members.any((m) => m.userId == me2.id), isFalse,
+          reason: '被移出的人不该重新出现在成员列表里');
+      final tombstone = (await db.select(db.groupMembers).get())
+          .firstWhere((m) => m.groupId == gid && m.userId == me2.id);
+      expect(tombstone.revokedAt, isNotNull, reason: '墓碑必须保留');
     });
 
     test('转让组主：owner_id 同步、原组主降为编辑', () async {
@@ -181,7 +186,7 @@ void main() {
           reason: '归档组的邀请码必须失效');
     });
 
-    test('成员退出后可重新加入；组主不能直接退出', () async {
+    test('成员退出后留墓碑、不能自助重入；组主不能直接退出', () async {
       final gid = await db.createGroup('精读组');
       final code = (await (db.select(db.readingGroups)
               ..where((t) => t.id.equals(gid)))
@@ -196,9 +201,13 @@ void main() {
       expect(await db.watchMyGroups(userId: mate.id).first, isEmpty);
       expect(await db.watchGroupMembers(gid).first, hasLength(1));
 
-      // 退出写的是墓碑，重入必须能清掉它。
-      expect(await db.joinGroupByCode(code, userId: mate.id), gid);
-      expect(await db.watchGroupMembers(gid).first, hasLength(2));
+      // revoked_at 只打墓碑、不物理删行（历史归属要留），而"撤销"与"退出"
+      // 在 schema 里是同一列——所以邀请码对两者都不再是自助重入的入口。
+      final tombstone = (await db.select(db.groupMembers).get())
+          .firstWhere((m) => m.groupId == gid && m.userId == mate.id);
+      expect(tombstone.revokedAt, isNotNull);
+      expect(await db.joinGroupByCode(code, userId: mate.id), isNull);
+      expect(await db.watchGroupMembers(gid).first, hasLength(1));
     });
   });
 

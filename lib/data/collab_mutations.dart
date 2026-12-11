@@ -69,13 +69,19 @@ extension CollabMutations on AppDatabase {
     return groupId;
   }
 
-  /// 凭邀请码加入。已在组内（含被移出后 revoked 的行）复用原行重新激活。
+  /// 凭邀请码加入。已是活跃成员时幂等返回组 id。
+  ///
+  /// **被撤销的成员不会复活**：`revoked_at` 是组主/本人做出的移除决定，
+  /// 邀请码只是准入凭证，不能替组主撤回决定。这里返回 null（与"邀请码
+  /// 错误"同口径，调用方只需判断"没加入成功"），墓碑与历史归属原样保留。
+  /// 重新入组需要组主重新邀请 / 清除墓碑，那是管理动作而非自助动作。
   Future<int?> joinGroupByCode(String inviteCode, {int userId = kLocalUserId}) async {
     final code = inviteCode.trim().toUpperCase();
     final group = await (select(readingGroups)
           ..where((t) => t.inviteCode.equals(code) & t.archivedAt.isNull()))
         .getSingleOrNull();
     if (group == null) return null;
+    var joined = false;
     await transaction(() async {
       final existing = await (select(groupMembers)
             ..where((t) => t.groupId.equals(group.id) & t.userId.equals(userId)))
@@ -83,17 +89,15 @@ extension CollabMutations on AppDatabase {
       if (existing == null) {
         await into(groupMembers).insert(GroupMembersCompanion.insert(
             groupId: group.id, userId: userId, role: 'reader'));
+        joined = true;
       } else if (existing.revokedAt != null) {
-        await (update(groupMembers)
-              ..where((t) => t.groupId.equals(group.id) & t.userId.equals(userId)))
-            .write(GroupMembersCompanion(
-                // Value(null) 才是"写 NULL"；Value.absent() 表示不更新该列——
-                // 用错会让墓碑永远清不掉，重加入静默失效。
-                revokedAt: const Value(null),
-                role: const Value('reader'),
-                joinedAt: Value(DateTime.now())));
+        // 墓碑即"不允许再进入"。不写 revokedAt = NULL，也不记活动：
+        // 静默成功会让邀请码变成绕过移除的后门。
+        return;
       } else {
-        return; // 已在组内，幂等
+        // 已在组内：幂等，不重复记活动。
+        joined = true;
+        return;
       }
       await recordLog(
           kind: 'join',
@@ -101,7 +105,7 @@ extension CollabMutations on AppDatabase {
           actorId: userId,
           summary: '加入了小组「${group.name}」');
     });
-    return group.id;
+    return joined ? group.id : null;
   }
 
   /// owner 调整成员角色；把别人设为 owner 即"转让组主"。

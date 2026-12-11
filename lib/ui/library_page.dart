@@ -213,14 +213,23 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
     ref.read(dbRevisionProvider.notifier).bump();
   }
 
-  /// 直接从列表续读：取该条目第一个附件，跳到上次页码。
+  /// 直接从列表续读：打开"我最近读过的附件"，跳到上次页码。
   Future<void> _resume(BuildContext context, WidgetRef ref, ItemSummary item) async {
-    final detail = await ref.read(databaseProvider).loadItemDetail(item.id);
+    final db = ref.read(databaseProvider);
+    final userId = ref.read(currentUserIdProvider);
+    final detail = await db.loadItemDetail(item.id, userId: userId);
     if (detail == null || detail.attachments.isEmpty) {
       if (context.mounted) await _openDetail(context, ref, item.id);
       return;
     }
-    final att = detail.attachments.first;
+    // 条目可能挂了正文 + 补充材料两份 PDF，要回到真正在读的那一份。
+    // 之前固定取 first，用户读第二份时点续读会打开第一份并显示第 1 页。
+    final lastAttachmentId =
+        await db.lastReadAttachmentId(item.id, userId: userId);
+    final att = detail.attachments.firstWhere(
+      (a) => a.id == lastAttachmentId,
+      orElse: () => detail.attachments.first,
+    );
     final store = await ref.read(fileStoreProvider.future);
     if (!context.mounted) return;
     await Navigator.of(context).push(MaterialPageRoute(

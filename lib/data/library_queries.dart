@@ -366,6 +366,32 @@ extension AnnotationQueries on AppDatabase {
         .getSingleOrNull();
     return row?.lastPage;
   }
+
+  /// 某附件下仍有效的标注数量（删除附件前提示用户用）。
+  Future<int> countAnnotationsForAttachment(int attachmentId) async {
+    final row = await customSelect(
+      'SELECT COUNT(*) AS c FROM annotations '
+      'WHERE attachment_id = ? AND deleted_at IS NULL',
+      variables: [Variable<int>(attachmentId)],
+      readsFrom: {annotations},
+    ).getSingle();
+    return (row.data['c'] as num).toInt();
+  }
+
+  /// 某条目下"我最近读过的附件"。列表续读要按这个附件打开，
+  /// 否则条目挂了正文 + 补充材料两份 PDF 时永远打开第一份。
+  Future<int?> lastReadAttachmentId(int itemId,
+      {int userId = kLocalUserId}) async {
+    final row = await customSelect(
+      'SELECT a.id AS id FROM attachments a '
+      'JOIN reading_progress rp ON rp.attachment_id = a.id '
+      'WHERE a.item_id = ? AND a.deleted_at IS NULL AND rp.user_id = ? '
+      'ORDER BY rp.updated_at DESC LIMIT 1',
+      variables: [Variable<int>(itemId), Variable<int>(userId)],
+      readsFrom: {attachments, readingProgress},
+    ).getSingleOrNull();
+    return row?.data['id'] as int?;
+  }
 }
 
 class TagWithCount {

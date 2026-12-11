@@ -13,7 +13,7 @@ import 'tables.dart';
 part 'database.g.dart';
 
 /// 列表页聚合视图：消除 N+1。
-const String kItemSummaryView = 'CREATE VIEW v_item_summary AS '
+const String kItemSummaryView = 'CREATE VIEW IF NOT EXISTS v_item_summary AS '
     'SELECT i.id AS id, i.title AS title, i.year AS year, i.venue AS venue, '
     'i.reading_status AS reading_status, i.metadata_status AS metadata_status, '
     'i.doi AS doi, i.arxiv_id AS arxiv_id, i.added_at AS added_at, '
@@ -40,22 +40,22 @@ const String kItemSummaryView = 'CREATE VIEW v_item_summary AS '
 const List<String> kCollabStatements = [
   // 同一用户、同一小组、同一页、同一锚点只允许一条有效标注。
   // group_id 可空，NULL 互不冲突，必须 COALESCE —— 与 collections 根级重名同一坑。
-  'CREATE UNIQUE INDEX ux_annotation_anchor ON annotations '
+  'CREATE UNIQUE INDEX IF NOT EXISTS ux_annotation_anchor ON annotations '
       '(attachment_id, user_id, COALESCE(group_id, 0), page, anchor_hash) '
       'WHERE deleted_at IS NULL',
-  'CREATE INDEX idx_annotations_attachment_page '
+  'CREATE INDEX IF NOT EXISTS idx_annotations_attachment_page '
       'ON annotations (attachment_id, page) WHERE deleted_at IS NULL',
-  'CREATE INDEX idx_annotations_group_created '
+  'CREATE INDEX IF NOT EXISTS idx_annotations_group_created '
       'ON annotations (group_id, created_at DESC) WHERE deleted_at IS NULL',
-  'CREATE INDEX idx_annotations_user_created '
+  'CREATE INDEX IF NOT EXISTS idx_annotations_user_created '
       'ON annotations (user_id, created_at DESC) WHERE deleted_at IS NULL',
-  'CREATE INDEX idx_annotation_comments_annotation '
+  'CREATE INDEX IF NOT EXISTS idx_annotation_comments_annotation '
       'ON annotation_comments (annotation_id, created_at)',
-  'CREATE INDEX idx_group_members_user ON group_members (user_id)',
-  'CREATE INDEX idx_group_items_item ON group_items (item_id)',
+  'CREATE INDEX IF NOT EXISTS idx_group_members_user ON group_members (user_id)',
+  'CREATE INDEX IF NOT EXISTS idx_group_items_item ON group_items (item_id)',
 
   // 标注线程：作者 + 回复数，阅读器侧栏一次查完。
-  'CREATE VIEW v_annotation_thread AS '
+  'CREATE VIEW IF NOT EXISTS v_annotation_thread AS '
       'SELECT a.id AS id, a.attachment_id AS attachment_id, '
       'a.user_id AS user_id, a.group_id AS group_id, a.page AS page, '
       'a.color AS color, a.quote AS quote, a.comment AS comment, '
@@ -80,7 +80,7 @@ const List<String> kCollabStatements = [
 /// 就绕过了权限校验。`IS NOT` 是 NULL 安全的，NULL → 某组 会正确触发。
 const List<String> kAnnotationTriggerStatements = [
   // 权限兜底：非 owner/editor 不能写组内标注；私人标注（group_id IS NULL）放行。
-  'CREATE TRIGGER trg_annotation_require_writer '
+  'CREATE TRIGGER IF NOT EXISTS trg_annotation_require_writer '
       'BEFORE INSERT ON annotations WHEN NEW.group_id IS NOT NULL BEGIN '
       'SELECT CASE WHEN NOT EXISTS ('
       '  SELECT 1 FROM group_members '
@@ -89,7 +89,7 @@ const List<String> kAnnotationTriggerStatements = [
       ') THEN RAISE(ABORT, \'not a writable member\') END; END',
   // 与 INSERT 同构：否则"先建私人标注再改 group_id"可以绕过检查。
   // 只在 group_id / user_id 变化时触发——见上方注释。
-  'CREATE TRIGGER trg_annotation_require_writer_u '
+  'CREATE TRIGGER IF NOT EXISTS trg_annotation_require_writer_u '
       'BEFORE UPDATE ON annotations '
       'WHEN NEW.group_id IS NOT NULL '
       '  AND (NEW.user_id <> OLD.user_id OR NEW.group_id IS NOT OLD.group_id) BEGIN '
@@ -99,7 +99,7 @@ const List<String> kAnnotationTriggerStatements = [
       '    AND revoked_at IS NULL AND role IN (\'owner\',\'editor\')'
       ') THEN RAISE(ABORT, \'not a writable member\') END; END',
   // 标注挂的论文必须已共享到该组。
-  'CREATE TRIGGER trg_annotation_require_shared '
+  'CREATE TRIGGER IF NOT EXISTS trg_annotation_require_shared '
       'BEFORE INSERT ON annotations WHEN NEW.group_id IS NOT NULL BEGIN '
       'SELECT CASE WHEN NOT EXISTS ('
       '  SELECT 1 FROM attachments a '
@@ -107,7 +107,7 @@ const List<String> kAnnotationTriggerStatements = [
       '    AND gi.group_id = NEW.group_id '
       '  WHERE a.id = NEW.attachment_id'
       ') THEN RAISE(ABORT, \'paper not shared to group\') END; END',
-  'CREATE TRIGGER trg_annotation_require_shared_u '
+  'CREATE TRIGGER IF NOT EXISTS trg_annotation_require_shared_u '
       'BEFORE UPDATE ON annotations '
       'WHEN NEW.group_id IS NOT NULL '
       '  AND (NEW.user_id <> OLD.user_id OR NEW.group_id IS NOT OLD.group_id) BEGIN '
@@ -174,40 +174,40 @@ const List<String> kPostCreateStatements = [
   // ---- 索引：全部由查询模式反推，见 DESIGN.md §7.1 ----
   // 集合同层重名唯一：UNIQUE(parent_id, name_norm) 对根级(NULL)无效，
   // 必须用 COALESCE 做表达式唯一索引。
-  'CREATE UNIQUE INDEX idx_collections_parent_name '
+  'CREATE UNIQUE INDEX IF NOT EXISTS idx_collections_parent_name '
       'ON collections (COALESCE(parent_id, 0), name_norm)',
   // 同步身份标识：NULL 表示老库尚未回填，不参与唯一性。
-  'CREATE UNIQUE INDEX idx_users_client_uuid '
+  'CREATE UNIQUE INDEX IF NOT EXISTS idx_users_client_uuid '
       'ON users (client_uuid) WHERE client_uuid IS NOT NULL',
-  'CREATE INDEX idx_items_status_added ON items (reading_status, added_at DESC)',
-  'CREATE INDEX idx_items_year_status ON items (year, reading_status)',
-  'CREATE INDEX idx_items_metadata_status ON items (metadata_status) WHERE deleted_at IS NULL',
-  'CREATE INDEX idx_items_venue ON items (venue)',
-  'CREATE INDEX idx_item_collections_collection '
+  'CREATE INDEX IF NOT EXISTS idx_items_status_added ON items (reading_status, added_at DESC)',
+  'CREATE INDEX IF NOT EXISTS idx_items_year_status ON items (year, reading_status)',
+  'CREATE INDEX IF NOT EXISTS idx_items_metadata_status ON items (metadata_status) WHERE deleted_at IS NULL',
+  'CREATE INDEX IF NOT EXISTS idx_items_venue ON items (venue)',
+  'CREATE INDEX IF NOT EXISTS idx_item_collections_collection '
       'ON item_collections (collection_id, item_id)',
-  'CREATE INDEX idx_item_tags_tag ON item_tags (tag_id, item_id)',
-  'CREATE INDEX idx_item_authors_author ON item_authors (author_id)',
-  'CREATE INDEX idx_attachments_item ON attachments (item_id)',
-  'CREATE INDEX idx_attachments_pending ON attachments (item_id) WHERE item_id IS NULL',
-  'CREATE INDEX idx_reading_progress_updated ON reading_progress (updated_at DESC)',
-  'CREATE INDEX idx_import_runs_source ON import_runs (source_type, started_at DESC)',
+  'CREATE INDEX IF NOT EXISTS idx_item_tags_tag ON item_tags (tag_id, item_id)',
+  'CREATE INDEX IF NOT EXISTS idx_item_authors_author ON item_authors (author_id)',
+  'CREATE INDEX IF NOT EXISTS idx_attachments_item ON attachments (item_id)',
+  'CREATE INDEX IF NOT EXISTS idx_attachments_pending ON attachments (item_id) WHERE item_id IS NULL',
+  'CREATE INDEX IF NOT EXISTS idx_reading_progress_updated ON reading_progress (updated_at DESC)',
+  'CREATE INDEX IF NOT EXISTS idx_import_runs_source ON import_runs (source_type, started_at DESC)',
 
   // ---- 列表页聚合视图：消除 N+1 ----
   kItemSummaryView,
 
   // ---- FTS5 全文检索：外部内容表，内容取自 items.search_text ----
-  'CREATE VIRTUAL TABLE item_fts USING fts5('
+  'CREATE VIRTUAL TABLE IF NOT EXISTS item_fts USING fts5('
       'search_text, content=\'items\', content_rowid=\'id\', '
       'tokenize=\'unicode61 remove_diacritics 2\')',
 
-  'CREATE TRIGGER items_fts_ai AFTER INSERT ON items BEGIN '
+  'CREATE TRIGGER IF NOT EXISTS items_fts_ai AFTER INSERT ON items BEGIN '
       'INSERT INTO item_fts(rowid, search_text) VALUES (new.id, new.search_text); '
       'END',
-  'CREATE TRIGGER items_fts_ad AFTER DELETE ON items BEGIN '
+  'CREATE TRIGGER IF NOT EXISTS items_fts_ad AFTER DELETE ON items BEGIN '
       'INSERT INTO item_fts(item_fts, rowid, search_text) '
       'VALUES (\'delete\', old.id, old.search_text); '
       'END',
-  'CREATE TRIGGER items_fts_au AFTER UPDATE OF search_text ON items BEGIN '
+  'CREATE TRIGGER IF NOT EXISTS items_fts_au AFTER UPDATE OF search_text ON items BEGIN '
       'INSERT INTO item_fts(item_fts, rowid, search_text) '
       'VALUES (\'delete\', old.id, old.search_text); '
       'INSERT INTO item_fts(rowid, search_text) VALUES (new.id, new.search_text); '
@@ -369,46 +369,76 @@ class AppDatabase extends _$AppDatabase {
   @override
   MigrationStrategy get migration => MigrationStrategy(
         onCreate: (m) async {
-          await m.createAll();
-          for (final statement in kPostCreateStatements) {
-            await customStatement(statement);
-          }
-          for (final statement in kCollabStatements) {
-            await customStatement(statement);
-          }
-          for (final statement in kActivityStatements) {
-            await customStatement(statement);
-          }
-          for (final statement in kGroupPostStatements) {
-            await customStatement(statement);
-          }
-          await ensureLocalUser();
+          // 建库/迁移都必须整体在一个事务里：中途被杀时要么全有、要么全无。
+          // 之前不包事务，第二步建索引失败后重开应用会撞"索引已存在"，
+          // 而 drift 会缓存迁移错误 → 应用打不开，连清库都执行不了。
+          await transaction(() async {
+            await m.createAll();
+            await _ensureInfrastructure();
+            await ensureLocalUser();
+          });
         },
         onUpgrade: (m, from, to) async {
-          for (var v = from; v < to; v++) {
-            final step = migrationSteps[v];
-            if (step == null) {
-              throw StateError('缺少 v$v → v${v + 1} 的迁移脚本');
-            }
-            await step(m, this);
+          // 用户装回旧版本 App 时不允许静默把 user_version 改小，
+          // 否则以后再升级会从错误起点跑迁移。明确拒绝，让启动页给出提示。
+          if (from > to) {
+            throw StateError(
+                '数据库版本 v$from 高于当前 App 支持的 v$to，请升级 App 后再打开');
           }
+          await transaction(() async {
+            for (var v = from; v < to; v++) {
+              final step = migrationSteps[v];
+              if (step == null) {
+                throw StateError('缺少 v$v → v${v + 1} 的迁移脚本');
+              }
+              await step(m, this);
+            }
+            // 老库（早期构建 / 手工改过）可能缺 FTS、视图或索引：
+            // 全部按 IF NOT EXISTS 补齐，避免搜索时 "no such table: item_fts"。
+            await _ensureInfrastructure(rebuildFtsIfMissing: true);
+          });
         },
         beforeOpen: (details) async {
-          // SQLite 的 foreign_keys 默认为 OFF。不显式开启时，
-          // 所有外键与级联声明静默失效且不报错 —— 必须在此处兜住。
+          // 真实文件连接已由 NativeDatabase.setup 在迁移前设好；测试用
+          // AppDatabase.forTesting(自定义 executor) 不会走 setup，这里再设一次
+          // （PRAGMA 幂等），并兜住外键断言。
           await customStatement('PRAGMA foreign_keys = ON');
           await customStatement('PRAGMA synchronous = NORMAL');
-          // 内存库会忽略 WAL，不视为错误。
           await customStatement('PRAGMA journal_mode = WAL');
-          // 桌面端双实例共用一个库时，写锁冲突要等待而不是立刻失败。
           await customStatement('PRAGMA busy_timeout = 5000');
-
           final row = await customSelect('PRAGMA foreign_keys').getSingle();
           if (row.data.values.first != 1) {
             throw StateError('PRAGMA foreign_keys 未生效：外键约束将全部失效');
           }
         },
       );
+
+  /// 补齐数据库对象（索引 / 视图 / FTS 虚表与触发器）。
+  ///
+  /// 这些对象无法用 Drift 的列定义表达，全部以 `IF NOT EXISTS` 登记，
+  /// 因此重复执行是安全的。老库升级时如果发现 `item_fts` 原本不存在，
+  /// 顺手用 items.search_text 重建一次索引。
+  Future<void> _ensureInfrastructure({bool rebuildFtsIfMissing = false}) async {
+    var ftsExisted = true;
+    if (rebuildFtsIfMissing) {
+      ftsExisted = await customSelect(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'item_fts'",
+      ).getSingleOrNull() !=
+          null;
+    }
+    for (final statement in [
+      ...kPostCreateStatements,
+      ...kCollabStatements,
+      ...kActivityStatements,
+      ...kGroupPostStatements,
+    ]) {
+      await customStatement(statement);
+    }
+    if (rebuildFtsIfMissing && !ftsExisted) {
+      // 外部内容表是空的，从 items 现有内容重建。
+      await customStatement("INSERT INTO item_fts(item_fts) VALUES('rebuild')");
+    }
+  }
 
   /// 启动自检：返回结构完整性摘要，供设置页展示与测试断言。
   Future<DatabaseSelfCheck> selfCheck() async {
@@ -461,6 +491,9 @@ Future<void> _migrateV1ToV2(Migrator m, AppDatabase db) async {
   // 视图引用了 reading_progress：先拆依赖，回填后再重建。
   await db.customStatement('DROP VIEW IF EXISTS v_item_summary');
 
+  // 若上次迁移中断在同名临时表已建好、尚未改名的一步，重试时必须先清掉，
+  // 否则 RENAME 会报 "table already exists" 并把应用永久卡在打不开的状态。
+  await db.customStatement('DROP TABLE IF EXISTS reading_progress_v1');
   await db.customStatement(
       'ALTER TABLE reading_progress RENAME TO reading_progress_v1');
   await m.createTable(db.readingProgress);
@@ -472,6 +505,7 @@ Future<void> _migrateV1ToV2(Migrator m, AppDatabase db) async {
   await db.customStatement('DROP TABLE reading_progress_v1');
 
   // notes 增加 user_id（NOT NULL + 外键），旧笔记归本机用户。
+  await db.customStatement('DROP TABLE IF EXISTS notes_v1');
   await db.customStatement('ALTER TABLE notes RENAME TO notes_v1');
   await m.createTable(db.notes);
   await db.customStatement(
@@ -588,6 +622,16 @@ LazyDatabase _openConnection() {
     final dir = await getApplicationSupportDirectory();
     final file = File(p.join(dir.path, 'paper_reader.sqlite'));
     await file.parent.create(recursive: true);
-    return NativeDatabase.createInBackground(file);
+    return NativeDatabase.createInBackground(
+      file,
+      // setup 在连接建立后、迁移开始前执行；PRAGMA 放在 beforeOpen 里
+      // 已经太晚——迁移期间没有 WAL / busy_timeout，双实例并发打开会直接失败。
+      setup: (db) {
+        db.execute('PRAGMA foreign_keys = ON');
+        db.execute('PRAGMA journal_mode = WAL');
+        db.execute('PRAGMA synchronous = NORMAL');
+        db.execute('PRAGMA busy_timeout = 5000');
+      },
+    );
   });
 }
