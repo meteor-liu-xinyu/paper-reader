@@ -1914,6 +1914,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
                       ),
                     ),
                   ),
+                  _buildSelectionMenu(theme),
                   IconButton(
                     tooltip: '取消',
                     visualDensity: VisualDensity.compact,
@@ -1983,7 +1984,6 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
                     icon: const Icon(Icons.note_add_outlined),
                     onPressed: () => _saveWithComment(),
                   ),
-                  _buildSelectionMenu(theme),
                   const SizedBox(width: 4),
                 ],
               ),
