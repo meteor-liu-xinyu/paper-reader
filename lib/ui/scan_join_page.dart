@@ -56,9 +56,20 @@ class _ScanJoinPageState extends State<ScanJoinPage> {
       return;
     }
     _handled = true;
-    await _controller.stop();
+    // 停止预览失败也要把结果带回去，不能把用户卡在扫码页。
+    try {
+      await _controller.stop();
+    } catch (_) {}
     if (!mounted) return;
     Navigator.of(context).pop(payload);
+  }
+
+  Future<void> _retryCamera() async {
+    try {
+      await _controller.start();
+    } catch (_) {
+      // 权限被永久拒绝时重试也不会成功；错误界面会继续显示提示。
+    }
   }
 
   @override
@@ -86,7 +97,7 @@ class _ScanJoinPageState extends State<ScanJoinPage> {
             onDetect: _onDetect,
             errorBuilder: (context, error) => _CameraError(
               message: _cameraMessage(error),
-              onRetry: () => unawaited(_controller.start()),
+              onRetry: () => unawaited(_retryCamera()),
             ),
           ),
           // 取景框：中间一个白色方框，四周压暗，提示"把码放进去"。
