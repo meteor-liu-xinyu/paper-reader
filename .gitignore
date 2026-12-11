@@ -41,6 +41,9 @@ migrate_working_dir/
 *.tmp
 *.bak
 
+# 本机签名配置（由 keystore 目录下的签名脚本临时生成，构建后自动删除）
+/android/signing.properties
+
 # Symbolication related
 app.*.symbols
 

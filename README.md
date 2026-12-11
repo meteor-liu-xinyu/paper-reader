@@ -81,30 +81,7 @@ WebSocket，临时清空代理即可：
 http_proxy= https_proxy= HTTP_PROXY= HTTPS_PROXY= flutter test
 ```
 
-### Release 构建与签名
-
-签名配置在 `android/app/build.gradle.kts` 里，按 **环境变量 → 本机 `keystore.properties` → debug 签名** 三级回退：
-
-| 环境变量 | 说明 |
-|---|---|
-| `RELEASE_STORE_FILE` | `.jks` 绝对路径 |
-| `RELEASE_STORE_PASSWORD` | 库密码 |
-| `RELEASE_KEY_ALIAS` | 别名（本项目为 `release`） |
-| `RELEASE_KEY_PASSWORD` | 密钥密码 |
-
-变量已配置为**系统级**（Machine），打开新终端即生效；凭证不入库，仓库里没有任何密码。
-
-```bash
-flutter build apk --release                  # 通用包，约 81 MB（三套 ABI）
-flutter build apk --release --split-per-abi  # 分包，arm64 约 30 MB
-```
-
-校验签名：
-
-```bash
-apksigner verify --print-certs -v build/app/outputs/flutter-apk/app-release.apk
-# 预期 Signer #1: CN=Meteor，SHA-256 39:22:96:46:18:94:1D:B7:...
-```
+### Android release 构建提示
 
 > 已知构建期问题：`StripDebugSymbolsTask` 调用 NDK 的 `llvm-strip` 偶尔会在某个 `.so` 上
 > 挂住（进程 CPU 为 0）。此时结束 `llvm-strip.exe` 即可让 Gradle 继续，之后该任务命中缓存不再重跑。
@@ -121,8 +98,8 @@ lib/
     annotation_anchor.dart     标注锚点 SHA-256（0.1pt 网格量化）与客户端 UUID
     page_column.dart           从文本层量"正文列"（行宽直方图主峰），供阅读器放大用
   data/
-    tables.dart                20 张表定义（约束写在列上）
-    database.dart              建库、索引、视图、FTS5、触发器（含权限触发器）、PRAGMA、迁移链 v1→v6
+    tables.dart                21 张表定义（约束写在列上）
+    database.dart              建库、索引、视图、FTS5、触发器（含权限触发器）、PRAGMA、迁移链 v1→v7
     local_identity.dart        本机用户常量与身份色板
     library_queries.dart       只读查询（视图聚合、递归 CTE、筛选构造、标注线程）
     collab_queries.dart        协作查询（小组、成员、共享、活动流、按用户进度）
@@ -190,7 +167,7 @@ tool/app_icon_1024.png       图标母版预览
     测试里有专门用例断言报错文本。UPDATE 侧只在"锚点归属变化"时触发
     （`NEW.group_id IS NOT OLD.group_id`），否则软删除、改批注都会被误拦；
     比较必须用 NULL 安全的 `IS NOT`，`<>` 遇到 `NULL → 某组` 会求值为 NULL 而放行。
-12. **迁移链 v1→v6 每步可测**。v2 改主键/加非空列走"RENAME→建新→回填→删旧"重建，
+12. **迁移链 v1→v7 每步可测**。v2 改主键/加非空列走"RENAME→建新→回填→删旧"重建，
     不依赖事务内无效的 `PRAGMA foreign_keys = OFF`；测试手搭 v1 夹具升级后断言
     `foreign_key_check` 干净、旧数据完好。
 
