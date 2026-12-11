@@ -1,0 +1,58 @@
+name: Windows build
+
+# 本地没有 MSVC 也能产出 Windows 版：由 GitHub 托管的 windows-latest
+# （预装 Visual Studio 2022 + "Desktop development with C++"）编译。
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: windows-build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    name: build windows x64 (release)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.47.9
+          channel: stable
+          cache: true
+
+      - name: Enable Windows desktop
+        run: flutter config --enable-windows-desktop
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      # pdfrx 的构建钩子会从 GitHub Releases 下载 PDFium（win-x64），
+      # 托管 runner 可直连，不需要 tool/seed_pdfium.sh 的镜像。
+      - name: Build Windows release
+        run: flutter build windows --release
+
+      - name: Package artifact
+        shell: pwsh
+        run: |
+          $src = "build\windows\x64\runner\Release"
+          if (-not (Test-Path $src)) { throw "未找到构建产物：$src" }
+          Compress-Archive -Path "$src\*" -DestinationPath "paper-reader-windows-x64.zip" -Force
+          Write-Host "产物大小：$([math]::Round((Get-Item 'paper-reader-windows-x64.zip').Length / 1MB, 1)) MB"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: paper-reader-windows-x64
+          path: paper-reader-windows-x64.zip
+          if-no-files-found: error
+          retention-days: 30
