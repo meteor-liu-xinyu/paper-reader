@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 与应用图标底色一致；自适应图标背景层与前景折角融合处都用它 -->
+    <color name="ic_launcher_background">#16233B</color>
+</resources>

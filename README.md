@@ -1,0 +1,204 @@
+# Paper Reader
+
+一个**本地优先**的移动端论文管理器：Flutter + Drift(SQLite) + Riverpod，数据与 PDF 全部存放在设备本地。
+
+支持两个公开数据源（DOI / arXiv）与本地 PDF 导入，提供应用内 PDF 阅读、高亮批注与局域网共读：一个人开组，同 Wi-Fi 的同学用地址与邀请码加入，看到的是同一个共享空间。不做云服务端。
+
+---
+
+## 功能
+
+| 模块 | 内容 |
+|---|---|
+| 文献管理 | 条目 CRUD、多级集合、标签、作者、三态阅读状态、纯文本笔记、软删除与回收站 |
+| 检索 | 组合筛选（状态 / 年份 / 集合子树 / 标签 / 作者）+ FTS5 全文检索（中文 bigram） |
+| 导入 | DOI（CrossRef + Unpaywall）、arXiv 检索、本地 PDF；在线来源**先查询、挑选后导入**，导入时默认连同开放获取 PDF 一起落盘 |
+| 阅读 | 全屏沉浸（点按切工具栏）、缩放面板（100% / 200% 预设，滑块 100–400%）、捏合 / 双击缩放、续读、按用户阅读进度、滑块翻页与页码跳转、目录跳转、文档内搜索（命中高亮）、夜间反色 |
+| 标注 | 自由选区高亮（4 色）、批注与回复、PDF 坐标锚点 + SHA-256 去重、点高亮弹出批注、右侧页边常驻批注条（只列有文字的批注、按行高贴排、可关）、有批注处不填色只画行底细线（不遮字）、标注列表按页分组 |
+| 协作 | 共读小组（邀请码 / owner·editor·reader 角色）、论文共享、活动流、共读者进度面板；权限由数据库触发器兜底 |
+| 讨论 | 组内消息流，**与论文无关**：空组也能用，开题、分工、结论随手记；任意成员可发言，只能删自己的；随小组协作同步 |
+| 局域网协作 | 组主一键把小组开放到同一 Wi-Fi；成员用地址 + 邀请码加入，立即拥有该组的论文、PDF 与标注。只交换本组内容，私人文献不出本机；加入后内容自动双向流传，界面上没有“同步”这个动作 |
+| 附件 | 追加、替换（重置进度并清理旧文件）、删除（无引用才删磁盘文件） |
+| 设置 | 本机身份（默认取设备名，如 `Pixel 7`，重名自动加序号）、存储与结构自检、回收站、全局活动流、清除全部数据（整库 + PDF + 设置一并重置） |
+
+## 快速开始
+
+```bash
+flutter pub get
+dart run build_runner build        # 生成 Drift 代码
+flutter test                       # 157 个用例
+flutter run -d <device>
+```
+
+### 环境注意（重要）
+
+`pdfrx` 依赖 `pdfium_dart`，后者在构建时会从 GitHub Releases 下载 PDFium 二进制。
+若网络无法直连 GitHub，构建会停在 `Failed to download PDFium`。
+
+预置脚本会通过镜像把各平台的二进制放进
+`.dart_tool/hooks_runner/shared/pdfium_dart/build/chromium_7811/`，钩子检测到文件存在即跳过下载：
+
+```bash
+bash tool/seed_pdfium.sh
+```
+
+> 该目录属于构建缓存，`flutter clean` 后会消失，需要重新执行。
+> 镜像地址可用 `PDFIUM_MIRROR` 环境变量覆盖。
+
+若 `flutter test` 报 `Unable to connect to flutter_tester process`，是系统代理拦截了 localhost 的
+WebSocket，临时清空代理即可：
+
+```bash
+http_proxy= https_proxy= HTTP_PROXY= HTTPS_PROXY= flutter test
+```
+
+### Release 构建与签名
+
+签名配置在 `android/app/build.gradle.kts` 里，按 **环境变量 → 本机 `keystore.properties` → debug 签名** 三级回退：
+
+| 环境变量 | 说明 |
+|---|---|
+| `RELEASE_STORE_FILE` | `.jks` 绝对路径 |
+| `RELEASE_STORE_PASSWORD` | 库密码 |
+| `RELEASE_KEY_ALIAS` | 别名（本项目为 `release`） |
+| `RELEASE_KEY_PASSWORD` | 密钥密码 |
+
+变量已配置为**系统级**（Machine），打开新终端即生效；凭证不入库，仓库里没有任何密码。
+
+```bash
+flutter build apk --release                  # 通用包，约 81 MB（三套 ABI）
+flutter build apk --release --split-per-abi  # 分包，arm64 约 30 MB
+```
+
+校验签名：
+
+```bash
+apksigner verify --print-certs -v build/app/outputs/flutter-apk/app-release.apk
+# 预期 Signer #1: CN=Meteor，SHA-256 39:22:96:46:18:94:1D:B7:...
+```
+
+> 已知构建期问题：`StripDebugSymbolsTask` 调用 NDK 的 `llvm-strip` 偶尔会在某个 `.so` 上
+> 挂住（进程 CPU 为 0）。此时结束 `llvm-strip.exe` 即可让 Gradle 继续，之后该任务命中缓存不再重跑。
+> 也可用 `--target-platform android-arm64` 跳过 32 位 ABI。
+
+---
+
+## 目录结构
+
+```
+lib/
+  core/
+    text_util.dart             规范化（DOI / arXiv / 作者 / 标签）与中文 bigram 分词
+    annotation_anchor.dart     标注锚点 SHA-256（0.1pt 网格量化）与客户端 UUID
+    page_column.dart           从文本层量"正文列"（行宽直方图主峰），供阅读器放大用
+  data/
+    tables.dart                20 张表定义（约束写在列上）
+    database.dart              建库、索引、视图、FTS5、触发器（含权限触发器）、PRAGMA、迁移链 v1→v6
+    local_identity.dart        本机用户常量与身份色板
+    library_queries.dart       只读查询（视图聚合、递归 CTE、筛选构造、标注线程）
+    collab_queries.dart        协作查询（小组、成员、共享、活动流、按用户进度）
+    mutations.dart             写入（事务、去重、软删、集合循环检测、标注 CRUD + 乐观锁）
+    collab_mutations.dart      协作写入（建组/邀请/角色/共享，活动流同事务追加）
+    file_store.dart            PDF 落盘、哈希去重、孤儿扫描
+    models.dart                ItemSummary / ItemQuery / ItemDetail / AnnotationView / GroupSummary …
+    settings_store.dart        阅读偏好与联系邮箱（系统安全存储）
+  import/
+    source_adapter.dart        适配器契约与解析工具
+    doi_adapter.dart           CrossRef 为主、doi.org 内容协商兜底
+    arxiv_adapter.dart         Atom XML 解析
+    pdf_source.dart            从 Unpaywall / CrossRef 响应里提取全文地址
+    pdf_download.dart          在线全文下载（%PDF- 校验、体积上限、按域名节流）
+    pdf_import_service.dart    PDF 元数据补全降级链
+    pipeline.dart              统一管道：取全文 → 解析归并 → 分块事务 → 四态摘要
+    rate_limiter.dart          串行节流 + Retry-After + 指数退避
+  ui/                        页面与组件（含阅读器标注、小组页、身份/活动卡）
+test/                        数据库、迁移、标注、协作、局域网协作、管道、导入预览、文本、限流、附件测试（157 例）
+tool/seed_pdfium.sh          PDFium 二进制预置
+tool/make_icons.py           应用图标生成（Android mipmap + 自适应图标前景 + iOS 全套）
+tool/app_icon_1024.png       图标母版预览
+```
+
+---
+
+## 数据库设计要点
+
+**20 张表**：`items` `authors` `item_authors` `tags` `item_tags` `collections`
+`item_collections` `notes` `item_sources` `attachments` `reading_progress` `import_runs`
+`users` `reading_groups` `group_members` `group_items` `annotations` `annotation_comments` `activities` `group_posts`
+
+几个刻意的设计：
+
+1. **`item_sources` 独立成表**。一条文献可能先按 DOI 导入、之后又搜到 arXiv 版本；把 DOI / arXiv ID
+   直接挂在 `items` 上无法表达"多个来源身份"，跨源去重也没有落点。
+   `UNIQUE(source_type, source_key)` 是幂等导入的最终防线。
+2. **`attachments.item_id` 允许为空**。PDF 常拿不到任何元数据（扫描版、无 DOI），
+   强制非空会让用户卡在"必须先建条目"。孤儿 PDF 是合法状态。
+3. **`reading_progress` 与附件行分离**。附件行导入后基本不可变，进度行每次翻页都可能写，
+   冷热分离避免高频更新造成行变长与页分裂；多人共读后主键为 `(attachment_id, user_id)`，每人一行。
+4. **三层删除语义**。条目软删（`deleted_at`）、附件行软删但文件保留、删除集合只解除关联。
+   物理文件统一在"彻底删除"时清理 —— 先删行、再删文件，反序会产生悬空引用。
+   标注与成员关系同样只打墓碑不物理删，给局域网同步层留追删依据。
+5. **根级集合重名**。SQLite 的 `UNIQUE(parent_id, name_norm)` 对 `parent_id IS NULL` 不生效，
+   必须用 `UNIQUE(COALESCE(parent_id, 0), name_norm)` 表达式索引。同一个坑在标注锚点
+   唯一索引（`group_id` 可空）上再现，用同一手法解决。
+6. **集合层级**用邻接表 + 递归 CTE，不用闭包表：集合规模在数百以内，递归成本可忽略，
+   而闭包表需要触发器维护传递闭包。移动集合时用递归 CTE 做循环检测。
+7. **全文检索**用 FTS5 外部内容表 + 触发器同步。中文按 bigram 展开后写入 `items.search_text`，
+   否则默认 `unicode61` 分词器会让"扩散"无法命中"扩散模型"。
+8. **`PRAGMA foreign_keys = ON` 必须在打开时显式设置**——SQLite 默认关闭，
+   不设置时所有外键与级联声明静默失效且不报错。启动时有断言自检。
+9. **标注锚点 = SHA-256(页码 + 归一化引文 + 0.1pt 网格矩形)**，配部分唯一索引做同句去重：
+   重复选择同一句存在亚像素抖动，不量化就命中不了唯一约束。矩形按 PDF 坐标（points）存
+   `rects_json`（带 `json_valid` CHECK），渲染时按缩放换算，任意缩放/反色下对齐。
+10. **并发三件套**：`version` 乐观锁（更新带 `WHERE version = ?`，0 行即冲突）、
+    `client_uuid` 幂等键（同步重试不重复建行）、软删墓碑。`busy_timeout=5000` + WAL
+    支撑桌面双实例共写一个库文件。
+11. **权限落在触发器**。组内标注的 INSERT/UPDATE 由 4 个 `RAISE(ABORT)` 触发器双重把关
+    （成员角色 + 论文已共享）；应用层检查只是体验，绕过 Dart 直接写 SQL 同样被拒——
+    测试里有专门用例断言报错文本。UPDATE 侧只在"锚点归属变化"时触发
+    （`NEW.group_id IS NOT OLD.group_id`），否则软删除、改批注都会被误拦；
+    比较必须用 NULL 安全的 `IS NOT`，`<>` 遇到 `NULL → 某组` 会求值为 NULL 而放行。
+12. **迁移链 v1→v6 每步可测**。v2 改主键/加非空列走"RENAME→建新→回填→删旧"重建，
+    不依赖事务内无效的 `PRAGMA foreign_keys = OFF`；测试手搭 v1 夹具升级后断言
+    `foreign_key_check` 干净、旧数据完好。
+
+## 导入管道
+
+```
+查询：Adapter.fetch ──────────────→ 预览页挑选（不写库）
+导入：选中记录 → 补全钩子 → 取全文(可选) → 规范化 → 解析归并 → 分块事务(块内 savepoint) → 四态摘要
+```
+
+- **查询与导入分两步**：在线来源只做取数，结果进预览页由用户勾选；勾选后才进管道写库。
+  检索词宽泛时一次性入库会污染文献库，而清理垃圾条目比重新检索贵得多。
+  预览页会标出"有全文 / 仅元数据""已在库（合并）"，解析失败的条目带原因且不可勾选。
+
+- 管道按**记录形态**抽象：元数据记录（DOI/arXiv）与文件记录（本地 PDF）走同一套阶段。
+- 在线记录带 `pdfUrl` 时会先抓全文再写库：抓不到只丢附件，元数据照常入库，
+  并在摘要里单列为"未取到全文"（不计入失败）。
+- 去重顺序：文件哈希 → 来源键 → DOI / arXiv ID。
+- 合并策略：后到者只补空缺，不覆盖已有非空值；作者仅在条目无作者时补齐。
+- 事务粒度：每 50 条一块，块内每条一个 savepoint —— 一条脏数据只回滚自身。
+- 限流由管道统一执行：arXiv 3 秒/次且单连接，CrossRef 保守间隔并遵守 `Retry-After`。
+
+## 已知限制
+
+- **PDF 内嵌元数据读不到**：pdfrx（pdfium）不暴露 XMP / DocInfo，元数据补全只能依赖
+  首页文本与文件名两级。扫描版 PDF 无文本层时会退到"以文件名为标题"。
+- **阅读器只有连续滚动模式**：pdfrx 没有单页布局模式，做单页需要另写一条渲染路径，
+  会与文本层搜索、目录跳转互斥，因此暂不提供；翻页靠底部滑块与上下页按钮。
+- **不真正裁切位图**：pdfrx 不提供页面级裁切参数。阅读器改为从文本层量出"正文列"，
+  按列宽放大并把列左上角贴住屏幕，视觉上等价于裁掉页边距；代价是横向需要拖动，
+  而不是把白边真的从页面里切走。单栏论文另兜 1.6 倍最小可读倍率。
+- **扫描件（无文本层）退回页宽适配**：检测不到正文列时按整页宽度显示，字号仍偏小，
+  只能靠双击放大。
+- 夜间模式是图层反色，彩色插图同样被反色；标注高亮做了预反相补偿，颜色显示不受影响。
+- 标注为文本层选区，扫描版 PDF（无文本层）无法高亮；手写 / 自由图形标注不做。
+- 一次选区跨页时只取第一页，锚点与矩形以单页为单位。
+- 不做跨库 PDF 全文索引，也不做与外部文献管理软件的双向同步。
+- 在线导入的全文只覆盖**开放获取**：arXiv 全覆盖；DOI 依赖 Unpaywall（需在设置里填邮箱）或 CrossRef 的 TDM 链接；订阅期刊且无 OA 版本时只入库元数据，摘要里会单列"未取到全文"。
+- 局域网协作是**同一 Wi-Fi 下的点对点共享**，明文 HTTP、邀请码即准入；不支持跨网段、公网或离线补传。成员设备**同一时间只参与一个小组**——id 区段在加入时确定，同时加入两个主机需要两套空间，超出演示范围。
+- 共享只增不减：同步层能新增与更新，但不传播“取消共享”与删除，避免把某台设备的误删扩散到全组。
+- 无云端账号体系 —— 认证的作用域在公网服务，本地库的访问边界由 OS 沙箱承担。
+
+设计到实现的完整偏差记录见 `DESIGN.md` §13。
