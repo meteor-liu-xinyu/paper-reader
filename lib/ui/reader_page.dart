@@ -20,6 +20,8 @@ import '../data/local_identity.dart';
 import '../data/models.dart';
 import '../data/mutations.dart';
 import '../providers.dart';
+import 'reader_attachment_ref.dart';
+import 'split_reader_page.dart';
 
 /// 夜间模式的实现方式：对渲染结果整体反色（白底黑字 → 黑底白字）。
 /// 只作用于阅读页，不改应用主题，也不改动 PDF 内容。
@@ -66,6 +68,9 @@ class ReaderPage extends ConsumerStatefulWidget {
     required this.filePath,
     required this.title,
     required this.initialPage,
+    this.embedded = false,
+    this.onClose,
+    this.extraActions = const <Widget>[],
   });
 
   /// 所属条目：复制引用、导出标注头部、切附件都要用到。
@@ -74,6 +79,16 @@ class ReaderPage extends ConsumerStatefulWidget {
   final String filePath;
   final String title;
   final int initialPage;
+
+  /// 嵌入分屏（对照阅读）时使用：不接管系统栏/常亮，顶栏压缩成一条，
+  /// 底栏隐藏、页边批注条不占位，图片缓存也调小。
+  final bool embedded;
+
+  /// 嵌入时的关闭回调（由分屏页决定是退出分屏还是清空右栏）。
+  final VoidCallback? onClose;
+
+  /// 嵌入时顶栏右侧追加的按钮（左右互换、换一篇等）。
+  final List<Widget> extraActions;
 
   @override
   ConsumerState<ReaderPage> createState() => _ReaderPageState();
@@ -164,17 +179,22 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     if (!_fileMissing) {
       _loadWritableGroups();
       unawaited(_loadReaderMeta());
-      // 读论文时别让屏幕自动熄灭；退出/切后台时释放。
-      unawaited(_setWakelock(true));
+      // 分屏时由 SplitReaderPage 统一管理常亮；两栏各自开关会互相抵消。
+      if (!widget.embedded) {
+        // 读论文时别让屏幕自动熄灭；退出/切后台时释放。
+        unawaited(_setWakelock(true));
+      }
     }
     // 首帧再动系统栏：此时 Scaffold 已挂载，避免和页面转场互相打架。
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
+      if (!mounted || widget.embedded) return;
       _applySystemUi(false);
     });
-    _tipTimer = Timer(const Duration(seconds: 5), () {
-      if (mounted) setState(() => _tipVisible = false);
-    });
+    if (!widget.embedded) {
+      _tipTimer = Timer(const Duration(seconds: 5), () {
+        if (mounted) setState(() => _tipVisible = false);
+      });
+    }
   }
 
   /// 进入后台/锁屏时立刻落盘：2 秒防抖还没到就被系统回收时，
@@ -184,9 +204,9 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive) {
       _persist();
-      unawaited(_setWakelock(false));
+      if (!widget.embedded) unawaited(_setWakelock(false));
     } else if (state == AppLifecycleState.resumed && !_fileMissing) {
-      unawaited(_setWakelock(true));
+      if (!widget.embedded) unawaited(_setWakelock(true));
     }
   }
 
@@ -247,10 +267,12 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
       // 退出时立即落盘，不等防抖。翻页是高频事件，只在此时与静置 2 秒后写。
       // 这里用的 `_userId` 是 initState 缓存的 id，不碰 ref（卸载后 ref 会抛错）。
       _persist();
-      unawaited(_setWakelock(false));
-      // 恢复系统栏，否则退回文献库还留着全屏状态。
-      unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
-          overlays: SystemUiOverlay.values));
+      if (!widget.embedded) {
+        unawaited(_setWakelock(false));
+        // 恢复系统栏，否则退回文献库还留着全屏状态。
+        unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
+            overlays: SystemUiOverlay.values));
+      }
       _searcher?.removeListener(_onSearchUpdated);
       _searcher?.dispose();
       _controller.removeListener(_onViewerChanged);
@@ -282,7 +304,35 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
   /// 顶栏返回：直接退出，不经过 PopScope 的逐层收起（用户明确点了返回）。
   void _exitReader() {
     _persist();
+    if (widget.embedded) {
+      // 分屏里"关闭"由宿主决定：左栏退出分屏，右栏清空。
+      (widget.onClose ?? () => Navigator.of(context).pop()).call();
+      return;
+    }
     Navigator.of(context).pop();
+  }
+
+  /// 打开对照阅读：当前这篇放左栏，右栏去文献库挑。
+  Future<void> _openSplit() async {
+    final width = MediaQuery.sizeOf(context).width;
+    if (width < SplitReaderPage.minWidth) {
+      _showSnack('分屏需要横屏或更宽的屏幕（宽度 ≥ ${SplitReaderPage.minWidth.round()}dp）');
+      return;
+    }
+    _persist();
+    await Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => SplitReaderPage(
+        left: ReaderAttachmentRef(
+          itemId: widget.itemId,
+          attachmentId: widget.attachmentId,
+          filePath: widget.filePath,
+          title: widget.title,
+          initialPage: _page,
+        ),
+      ),
+    ));
+    // 分屏页退出时会关闭常亮，回到单篇阅读要重新打开。
+    if (mounted && !widget.embedded) unawaited(_setWakelock(true));
   }
 
   void _closeSearch() {
@@ -556,6 +606,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
 
   /// 全屏阅读时藏起状态栏/导航栏，把整块屏幕留给页面。
   void _applySystemUi(bool chromeVisible) {
+    if (widget.embedded) return;
     unawaited(SystemChrome.setEnabledSystemUIMode(
       chromeVisible ? SystemUiMode.manual : SystemUiMode.immersiveSticky,
       overlays: chromeVisible ? SystemUiOverlay.values : const [],
@@ -563,6 +614,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
   }
 
   void _setChrome(bool visible) {
+    if (widget.embedded) return;
     if (_chrome == visible) {
       if (visible && _tipVisible) setState(() => _tipVisible = false);
       return;
@@ -1013,6 +1065,9 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
         // Smart 初始化即"适配宽度"，旋转/分屏时保持贴合宽度并把内容居中。
         // 默认的 Legacy 会退成"适配整页"，手机上正文字号小到读不了。
         sizeDelegateProvider: const PdfViewerSizeDelegateProviderSmart(),
+        // 分屏时两栏各占一半内存配额，避免两台渲染器一起把中端机吃爆。
+        maxImageBytesCachedOnMemory:
+            widget.embedded ? 48 * 1024 * 1024 : 100 * 1024 * 1024,
         textSelectionParams: PdfTextSelectionParams(
           enabled: true,
           // 不用 pdfrx 自带右键菜单，选完由底部工具条接管。
@@ -1115,6 +1170,8 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
               unawaited(_showAnnotationPeek(hit));
               return true;
             }
+            // 分屏时工具栏常驻，没有"点一下切工具栏"这层交互。
+            if (widget.embedded) return false;
             _setChrome(!_chrome);
             return true;
           }
@@ -1162,7 +1219,8 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
 
     // 页边批注条：让出右侧一栏，而不是浮在正文上面——浮层会遮住半行字。
     // 只有本文档确实写过批注才让宽度；只有高亮没有文字时不占位。
-    final showRail = railEnabled && commentCount > 0;
+    // 分屏时每栏本来就窄，不再让出一列（批注仍可点高亮查看）。
+    final showRail = !widget.embedded && railEnabled && commentCount > 0;
     if (_railShown != showRail) {
       _railShown = showRail;
       // 可用宽度变了，倍率要按新宽度重算一次。pdfrx 的 Smart 布局自己会重排，
@@ -1196,11 +1254,14 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
 
     return PopScope(
       // 有浮层（搜索 / 选区 / 工具栏）时先收浮层，全部收起后才退出。
-      canPop: !_searchVisible && _pendingQuote == null && !_chrome,
-      onPopInvokedWithResult: (didPop, _) {
-        if (didPop) return;
-        _handleBack();
-      },
+      // 分屏里的单栏不拦截返回：系统返回交给分屏页整体处理。
+      canPop: widget.embedded || (!_searchVisible && _pendingQuote == null && !_chrome),
+      onPopInvokedWithResult: widget.embedded
+          ? null
+          : (didPop, _) {
+              if (didPop) return;
+              _handleBack();
+            },
       child: Scaffold(
         // 工具栏改成浮层之后，页面本身铺满屏幕，不再被 AppBar 挤掉一截。
         backgroundColor: inverted
@@ -1210,22 +1271,28 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
           fit: StackFit.expand,
           children: [
             viewer,
-            Align(
-              alignment: Alignment.topCenter,
-              child: IgnorePointer(
-                ignoring: !_chrome,
-                child: AnimatedSlide(
-                  offset: _chrome ? Offset.zero : const Offset(0, -0.3),
-                  duration: const Duration(milliseconds: 180),
-                  curve: Curves.easeOut,
-                  child: AnimatedOpacity(
-                    opacity: _chrome ? 1 : 0,
-                    duration: const Duration(milliseconds: 150),
-                    child: _buildTopBar(theme),
+            if (widget.embedded)
+              Align(
+                alignment: Alignment.topCenter,
+                child: _buildEmbeddedTopBar(theme),
+              )
+            else
+              Align(
+                alignment: Alignment.topCenter,
+                child: IgnorePointer(
+                  ignoring: !_chrome,
+                  child: AnimatedSlide(
+                    offset: _chrome ? Offset.zero : const Offset(0, -0.3),
+                    duration: const Duration(milliseconds: 180),
+                    curve: Curves.easeOut,
+                    child: AnimatedOpacity(
+                      opacity: _chrome ? 1 : 0,
+                      duration: const Duration(milliseconds: 150),
+                      child: _buildTopBar(theme),
+                    ),
                   ),
                 ),
               ),
-            ),
             Align(
               alignment: Alignment.bottomCenter,
               child: Column(
@@ -1234,11 +1301,104 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
                   // 选字工具条与搜索面板都不依赖工具栏显隐，避免选完字还得先叫出工具栏。
                   if (_pendingQuote != null) _buildAnnotationBar(theme),
                   if (_searchVisible) _buildSearchPanel(theme),
-                  if (_chrome && _pendingQuote == null)
+                  if (!widget.embedded && _chrome && _pendingQuote == null)
                     _buildBottomBar(theme, annotationCount),
-                  if (_tipVisible && !_chrome) _buildTip(theme),
+                  if (!widget.embedded && _tipVisible && !_chrome)
+                    _buildTip(theme),
                 ],
               ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 分屏单栏的顶栏：关闭 + 标题 + 页码 + 搜索 + 更多 + 宿主追加按钮。
+  ///
+  /// 只占一条（约 40dp），不做沉浸式动画；栏宽可能只有 310dp，所以
+  /// 图标能少则少，把缩放/夜间/标注/书签收进「更多」菜单。
+  Widget _buildEmbeddedTopBar(ThemeData theme) {
+    return SafeArea(
+      bottom: false,
+      child: Container(
+        margin: const EdgeInsets.fromLTRB(4, 4, 4, 0),
+        decoration: BoxDecoration(
+          color: theme.colorScheme.surface.withValues(alpha: 0.94),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Row(
+          children: [
+            IconButton(
+              tooltip: '关闭',
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.close, size: 20),
+              onPressed: _exitReader,
+            ),
+            Expanded(
+              child: Text(
+                widget.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelLarge,
+              ),
+            ),
+            TextButton(
+              onPressed: _pageCount == 0 ? null : _showPageJump,
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                minimumSize: const Size(0, 32),
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+              ),
+              child: Text(
+                _pageCount > 0 ? '$_page/$_pageCount' : '$_page',
+                style: theme.textTheme.labelSmall,
+              ),
+            ),
+            ...widget.extraActions,
+            IconButton(
+              tooltip: '搜索',
+              visualDensity: VisualDensity.compact,
+              icon: Icon(
+                _searchVisible ? Icons.search_off : Icons.search,
+                size: 20,
+              ),
+              onPressed: () {
+                if (_searchVisible) {
+                  _closeSearch();
+                } else {
+                  setState(() => _searchVisible = true);
+                }
+              },
+            ),
+            PopupMenuButton<String>(
+              tooltip: '更多',
+              padding: EdgeInsets.zero,
+              icon: const Icon(Icons.more_vert, size: 20),
+              onSelected: (value) {
+                switch (value) {
+                  case 'zoom':
+                    unawaited(_showZoomSheet());
+                  case 'night':
+                    unawaited(_toggleInvert(_inverted));
+                  case 'annotations':
+                    unawaited(_showAnnotationList());
+                  case 'bookmarks':
+                    unawaited(_showBookmarkList());
+                }
+              },
+              itemBuilder: (_) => [
+                const PopupMenuItem(value: 'zoom', child: Text('缩放')),
+                PopupMenuItem(
+                  value: 'night',
+                  child: Text(_inverted ? '日间模式' : '夜间模式'),
+                ),
+                PopupMenuItem(
+                  value: 'annotations',
+                  child: Text('标注（${_annotationsByPage.values.fold(0, (n, l) => n + l.length)}）'),
+                ),
+                const PopupMenuItem(value: 'bookmarks', child: Text('书签')),
+              ],
             ),
           ],
         ),
@@ -1251,36 +1411,45 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
   /// 之前这里会直接交给 pdfrx，用户看到的是整屏蓝色 + 英文堆栈，
   /// 而且工具栏默认隐藏，连返回都要先猜一下点屏幕。
   Widget _buildMissingFilePage(ThemeData theme) {
-    return Scaffold(
-      appBar: AppBar(title: Text(widget.title)),
-      body: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(28),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.picture_as_pdf_outlined,
-                  size: 64, color: theme.colorScheme.outline),
-              const SizedBox(height: 16),
-              Text('PDF 文件已不存在', style: theme.textTheme.titleMedium),
-              const SizedBox(height: 8),
-              Text(
-                '文件可能已被清理或同步中断。请返回条目详情页重新添加 PDF。',
-                textAlign: TextAlign.center,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                  height: 1.5,
-                ),
+    final content = Center(
+      child: Padding(
+        padding: const EdgeInsets.all(28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.picture_as_pdf_outlined,
+                size: 56, color: theme.colorScheme.outline),
+            const SizedBox(height: 16),
+            Text('PDF 文件已不存在', style: theme.textTheme.titleMedium),
+            const SizedBox(height: 8),
+            Text(
+              '文件可能已被清理或同步中断。请返回条目详情页重新添加 PDF。',
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+                height: 1.5,
               ),
-              const SizedBox(height: 24),
-              FilledButton(
-                onPressed: () => Navigator.of(context).pop(),
-                child: const Text('返回文献库'),
-              ),
-            ],
-          ),
+            ),
+            const SizedBox(height: 24),
+            FilledButton(
+              onPressed: widget.embedded
+                  ? _exitReader
+                  : () => Navigator.of(context).pop(),
+              child: Text(widget.embedded ? '关闭' : '返回文献库'),
+            ),
+          ],
         ),
       ),
+    );
+    if (widget.embedded) {
+      return ColoredBox(
+        color: theme.colorScheme.surface,
+        child: content,
+      );
+    }
+    return Scaffold(
+      appBar: AppBar(title: Text(widget.title)),
+      body: content,
     );
   }
 
@@ -1313,6 +1482,15 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.titleSmall,
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(right: 2),
+              child: IconButton(
+                tooltip: '对照阅读（分屏）',
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.vertical_split, size: 20),
+                onPressed: _openSplit,
               ),
             ),
             Padding(
@@ -1828,7 +2006,9 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
               ),
               Row(
                 children: [
-                  if (_writableGroups.isNotEmpty)
+                  // 分屏栏太窄：不显示共享范围选择器（默认范围仍生效），
+                  // 颜色间距也收紧，保证工具条不溢出。
+                  if (!widget.embedded && _writableGroups.isNotEmpty)
                     PopupMenuButton<int?>(
                       tooltip: '共享范围',
                       padding: EdgeInsets.zero,
@@ -1860,7 +2040,8 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
                   // 直径 34dp，拇指点得中；间距收紧后一行仍放得下。
                   for (final entry in kAnnotationColors.entries)
                     Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      padding: EdgeInsets.symmetric(
+                          horizontal: widget.embedded ? 2 : 4),
                       child: InkWell(
                         borderRadius: BorderRadius.circular(20),
                         onTap: () => _saveWithColor(entry.key),
@@ -2076,7 +2257,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
                 onChanged: _onSearchInput,
               ),
             ),
-            Flexible(child: status),
+            if (!widget.embedded) Flexible(child: status),
             IconButton(
               icon: const Icon(Icons.keyboard_arrow_up),
               onPressed: total == 0 ? null : () => _jumpRelative(-1),
