@@ -10,11 +10,15 @@ import 'reader_page.dart';
 
 /// 对照阅读：左右两栏各打开一篇论文。
 ///
-/// 两栏都是完整的阅读器（`ReaderPage(embedded: true)`），所以标注、搜索、
-/// 缩放、链接跳转、书签都能用；区别只是去掉沉浸式工具栏、把顶栏压成一条、
-/// 页面缓存降到 48MB/栏，避免两台渲染器吃光内存。
+/// 交互约定（与常见分屏/标签页一致）：
+/// - 每栏顶栏的关闭按钮只关闭**这一栏**；关掉一栏后另一栏自动占满全宽；
+/// - 只剩一栏时不再显示关闭按钮，退出对照阅读统一用顶部的返回箭头，
+///   避免"关掉左栏 = 退出分屏"这种不直观的行为；
+/// - 顶部工具条提供「添加对照」「左右互换」。
 ///
-/// 分屏需要足够宽：窗口宽度 < 620dp 时直接提示横屏/换设备，不做上下分屏——
+/// 两栏都是完整的阅读器（`ReaderPage(embedded: true)`），标注、搜索、缩放、
+/// 链接跳转、书签都能用；图片缓存降到 48MB/栏，避免两台渲染器吃光内存。
+/// 分屏需要足够宽：窗口宽度 < 620dp 时提示横屏/换设备，不做上下分屏——
 /// 论文是双栏排版，上下各半屏后每栏连一列正文都放不下。
 class SplitReaderPage extends ConsumerStatefulWidget {
   const SplitReaderPage({super.key, required this.left, this.right});
@@ -77,10 +81,21 @@ class _SplitReaderPageState extends ConsumerState<SplitReaderPage> {
     });
   }
 
+  void _closeLeft() {
+    final right = _right;
+    if (right == null) return;
+    setState(() {
+      _left = right;
+      _right = null;
+    });
+  }
+
   void _closeRight() {
     if (_right == null) return;
     setState(() => _right = null);
   }
+
+  void _exitSplit() => Navigator.of(context).pop();
 
   @override
   Widget build(BuildContext context) {
@@ -112,7 +127,7 @@ class _SplitReaderPageState extends ConsumerState<SplitReaderPage> {
                 ),
                 const SizedBox(height: 20),
                 FilledButton(
-                  onPressed: () => Navigator.of(context).pop(),
+                  onPressed: _exitSplit,
                   child: const Text('返回单篇阅读'),
                 ),
               ],
@@ -122,25 +137,34 @@ class _SplitReaderPageState extends ConsumerState<SplitReaderPage> {
       );
     }
 
+    final right = _right;
     return Scaffold(
       backgroundColor: theme.colorScheme.surfaceContainerHighest,
-      body: Row(
+      body: Column(
         children: [
+          _buildToolbar(theme, hasRight: right != null),
           Expanded(
-            child: _pane(
-              key: ValueKey('split-left-${_left.attachmentId}'),
-              ref: _left,
-              isLeft: true,
-            ),
-          ),
-          Container(width: 1, color: theme.colorScheme.outlineVariant),
-          Expanded(
-            child: _right == null
-                ? _EmptyRightPane(onPick: _pickRight)
-                : _pane(
-                    key: ValueKey('split-right-${_right!.attachmentId}'),
-                    ref: _right!,
-                    isLeft: false,
+            child: right == null
+                ? _pane(
+                    ref: _left,
+                    side: _PaneSide.single,
+                  )
+                : Row(
+                    children: [
+                      Expanded(
+                        child: _pane(
+                          ref: _left,
+                          side: _PaneSide.left,
+                        ),
+                      ),
+                      Container(width: 1, color: theme.colorScheme.outlineVariant),
+                      Expanded(
+                        child: _pane(
+                          ref: right,
+                          side: _PaneSide.right,
+                        ),
+                      ),
+                    ],
                   ),
           ),
         ],
@@ -148,11 +172,42 @@ class _SplitReaderPageState extends ConsumerState<SplitReaderPage> {
     );
   }
 
-  Widget _pane({
-    required Key key,
-    required ReaderAttachmentRef ref,
-    required bool isLeft,
-  }) {
+  Widget _buildToolbar(ThemeData theme, {required bool hasRight}) {
+    return SafeArea(
+      bottom: false,
+      child: Container(
+        color: theme.colorScheme.surface,
+        padding: const EdgeInsets.symmetric(horizontal: 4),
+        child: Row(
+          children: [
+            IconButton(
+              tooltip: '退出对照阅读',
+              icon: const Icon(Icons.arrow_back, size: 20),
+              onPressed: _exitSplit,
+            ),
+            Text('对照阅读', style: theme.textTheme.labelLarge),
+            const Spacer(),
+            if (hasRight)
+              IconButton(
+                tooltip: '左右互换',
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.swap_horiz, size: 20),
+                onPressed: _swap,
+              ),
+            if (!hasRight)
+              TextButton.icon(
+                onPressed: _pickRight,
+                icon: const Icon(Icons.add, size: 18),
+                label: const Text('添加对照'),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _pane({required ReaderAttachmentRef ref, required _PaneSide side}) {
+    final key = ValueKey('split-${side.name}-${ref.attachmentId}');
     return ReaderPage(
       key: key,
       itemId: ref.itemId,
@@ -161,16 +216,14 @@ class _SplitReaderPageState extends ConsumerState<SplitReaderPage> {
       title: ref.title,
       initialPage: ref.initialPage,
       embedded: true,
-      onClose: isLeft ? () => Navigator.of(context).pop() : _closeRight,
+      // 只剩一栏时不显示关闭按钮：退出对照走顶部返回箭头。
+      onClose: switch (side) {
+        _PaneSide.left => _closeLeft,
+        _PaneSide.right => _closeRight,
+        _PaneSide.single => null,
+      },
       extraActions: [
-        if (isLeft && _right != null)
-          IconButton(
-            tooltip: '左右互换',
-            visualDensity: VisualDensity.compact,
-            icon: const Icon(Icons.swap_horiz, size: 20),
-            onPressed: _swap,
-          ),
-        if (!isLeft)
+        if (side == _PaneSide.right)
           IconButton(
             tooltip: '换一篇',
             visualDensity: VisualDensity.compact,
@@ -182,45 +235,4 @@ class _SplitReaderPageState extends ConsumerState<SplitReaderPage> {
   }
 }
 
-class _EmptyRightPane extends StatelessWidget {
-  const _EmptyRightPane({required this.onPick});
-
-  final VoidCallback onPick;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return ColoredBox(
-      color: theme.colorScheme.surface,
-      child: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.compare_arrows,
-                  size: 48, color: theme.colorScheme.outline),
-              const SizedBox(height: 14),
-              Text('再看一篇', style: theme.textTheme.titleMedium),
-              const SizedBox(height: 6),
-              Text(
-                '把参考文献放到右栏，边看正文边对照。',
-                textAlign: TextAlign.center,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                  height: 1.5,
-                ),
-              ),
-              const SizedBox(height: 18),
-              FilledButton.tonalIcon(
-                onPressed: onPick,
-                icon: const Icon(Icons.library_books_outlined, size: 18),
-                label: const Text('从文献库选择'),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
+enum _PaneSide { left, right, single }

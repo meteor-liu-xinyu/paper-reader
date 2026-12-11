@@ -1329,12 +1329,15 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
         ),
         child: Row(
           children: [
-            IconButton(
-              tooltip: '关闭',
-              visualDensity: VisualDensity.compact,
-              icon: const Icon(Icons.close, size: 20),
-              onPressed: _exitReader,
-            ),
+            // 只剩一栏时（没有 onClose）不显示关闭按钮：退出对照由顶层返回键负责，
+            // 避免"关掉这一栏 = 退出分屏"的歧义。
+            if (widget.onClose != null)
+              IconButton(
+                tooltip: '关闭此栏',
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.close, size: 20),
+                onPressed: _exitReader,
+              ),
             Expanded(
               child: Text(
                 widget.title,
