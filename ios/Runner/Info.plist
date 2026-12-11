@@ -30,6 +30,8 @@
 	     不会弹授权框，连接会被直接拒绝且没有任何提示。 -->
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>用于在同一 Wi-Fi 下与同学共读论文：加入小组、同步论文与标注。</string>
+	<key>NSCameraUsageDescription</key>
+	<string>用于扫描组主屏幕上的二维码加入共读小组；相机画面仅在本机识别，不会保存或上传。</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

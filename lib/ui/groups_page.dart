@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/join_qr.dart';
 import '../data/collab_mutations.dart';
 import '../data/library_queries.dart';
 import '../data/models.dart';
@@ -9,8 +10,10 @@ import '../providers.dart';
 import '../sync/collab_link.dart';
 import '../sync/group_peer.dart';
 import 'item_detail_page.dart';
+import 'scan_join_page.dart';
+import 'widgets/join_qr_sheet.dart';
 
-/// 小组页：我的小组列表 + 建组 / 邀请码加入。
+/// 小组页：我的小组列表 + 建组 / 扫码或邀请码加入。
 class GroupsPage extends ConsumerWidget {
   const GroupsPage({super.key});
 
@@ -39,7 +42,7 @@ class GroupsPage extends ConsumerWidget {
                         size: 56,
                         color: Theme.of(context).colorScheme.outline),
                     const SizedBox(height: 12),
-                    Text('还没有小组。\n创建一个，或用地址与邀请码加入同学的组。',
+                    Text('还没有小组。\n创建一个，或扫码加入同学的组。',
                         textAlign: TextAlign.center,
                         style: Theme.of(context).textTheme.bodyMedium),
                   ],
@@ -105,9 +108,9 @@ class GroupsPage extends ConsumerWidget {
               onTap: () => Navigator.pop(sheetContext, 'create'),
             ),
             ListTile(
-              leading: const Icon(Icons.wifi_tethering),
+              leading: const Icon(Icons.qr_code_scanner),
               title: const Text('加入局域网小组'),
-              subtitle: const Text('同一 Wi-Fi 下，用对方的地址和邀请码'),
+              subtitle: const Text('扫组主屏幕上的二维码，或手动输入地址与邀请码'),
               onTap: () => Navigator.pop(sheetContext, 'join'),
             ),
           ],
@@ -131,15 +134,67 @@ class GroupsPage extends ConsumerWidget {
         _snack(context, '创建失败：$e');
       }
     } else if (action == 'join') {
-      await _joinOverLan(context, ref);
+      await _startJoinFlow(context, ref);
     }
+  }
+
+  /// 加入流程入口：默认扫码，手动输入作为兜底。
+  ///
+  /// 桌面端（Windows）没有摄像头扫码实现，直接进手动输入对话框，避免点了
+  /// 扫码才发现用不了。
+  static Future<void> _startJoinFlow(BuildContext context, WidgetRef ref) async {
+    final existing = ref.read(collabLinkProvider);
+    if (existing != null) {
+      _snack(context, '已参与一个局域网小组，请先在组页面退出再加入新的');
+      return;
+    }
+    if (!ScanJoinPage.supported) {
+      await _joinOverLan(context, ref);
+      return;
+    }
+    final mode = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.qr_code_scanner),
+              title: const Text('扫码加入'),
+              subtitle: const Text('推荐：对准组主屏幕上的二维码'),
+              onTap: () => Navigator.pop(sheetContext, 'scan'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.keyboard_outlined),
+              title: const Text('手动输入地址与邀请码'),
+              subtitle: const Text('扫码失败或没有摄像头时使用'),
+              onTap: () => Navigator.pop(sheetContext, 'manual'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (mode == null || !context.mounted) return;
+    if (mode == 'manual') {
+      await _joinOverLan(context, ref);
+      return;
+    }
+    final payload = await Navigator.of(context).push<JoinQrPayload>(
+      MaterialPageRoute(builder: (_) => const ScanJoinPage()),
+    );
+    if (payload == null || !context.mounted) return;
+    await _joinOverLan(context, ref, scanned: payload);
   }
 
   /// 加入局域网小组：报到、载入组内容、记住绑定关系。
   ///
+  /// [scanned] 非空表示来自二维码：地址/邀请码已确定，对话框预填并自动提交，
+  /// 用户只需要确认（失败时仍可改地址重试）。
   /// 没有"同步"这一步——加入即拥有组里的共享内容，之后由组页面自动保持
   /// 一致。这里只负责把身份和地址落到设置里。
-  static Future<void> _joinOverLan(BuildContext context, WidgetRef ref) async {
+  static Future<void> _joinOverLan(BuildContext context, WidgetRef ref,
+      {JoinQrPayload? scanned}) async {
     final existing = ref.read(collabLinkProvider);
     if (existing != null) {
       _snack(context, '已参与一个局域网小组，请先在组页面退出再加入新的');
@@ -153,7 +208,13 @@ class GroupsPage extends ConsumerWidget {
     final result = await showDialog<({JoinResult join, Uri base, String code})>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => _JoinCollabDialog(initialName: current ?? '我'),
+      builder: (_) => _JoinCollabDialog(
+        initialName: current ?? '我',
+        initialAddress: scanned?.baseUrl,
+        initialCode: scanned?.code,
+        scannedGroupName: scanned?.groupName,
+        autoSubmit: scanned != null,
+      ),
     );
     if (result == null || !context.mounted) return;
 
@@ -1064,30 +1125,56 @@ class _CollabStrip extends ConsumerWidget {
                 : '局域网协作未开启',
         detail: host.error ??
             (host.running
-                ? '${host.url} · 邀请码 ${group.inviteCode}'
+                ? '${host.url} · 点此出示二维码邀请同学'
                     '${host.natOnly ? '\n模拟器 NAT 地址，仅本机可达；对外演示请用真机' : ''}'
-                : '开启后，同一 Wi-Fi 的同学用地址与邀请码加入'),
-        onTap: host.running
-            ? () async {
-                await Clipboard.setData(ClipboardData(
-                    text: '${host.url}\n${group.inviteCode}'));
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('地址与邀请码已复制')));
-                }
-              }
+                : '开启后，同一 Wi-Fi 的同学扫二维码即可加入'),
+        onTap: host.running && host.url != null
+            ? () => showJoinQrSheet(
+                  context,
+                  baseUrl: host.url!,
+                  code: group.inviteCode,
+                  groupName: group.name,
+                )
             : null,
-        action: host.running
-            ? IconButton(
-                tooltip: '关闭协作',
-                visualDensity: VisualDensity.compact,
-                onPressed: () => ref.read(groupHostProvider.notifier).stop(),
-                icon: const Icon(Icons.stop_circle_outlined, size: 18),
+        action: host.running && host.url != null
+            ? Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextButton.icon(
+                    onPressed: () => showJoinQrSheet(
+                      context,
+                      baseUrl: host.url!,
+                      code: group.inviteCode,
+                      groupName: group.name,
+                    ),
+                    icon: const Icon(Icons.qr_code_2, size: 18),
+                    label: const Text('邀请'),
+                  ),
+                  IconButton(
+                    tooltip: '关闭协作',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => ref.read(groupHostProvider.notifier).stop(),
+                    icon: const Icon(Icons.stop_circle_outlined, size: 18),
+                  ),
+                ],
               )
             : TextButton(
                 onPressed: host.starting
                     ? null
-                    : () => ref.read(groupHostProvider.notifier).start(),
+                    : () async {
+                        await ref.read(groupHostProvider.notifier).start();
+                        final state = ref.read(groupHostProvider);
+                        if (!context.mounted) return;
+                        if (state.running && state.url != null) {
+                          // 开完就把二维码亮出来——组主的下一个动作一定是邀请人。
+                          await showJoinQrSheet(
+                            context,
+                            baseUrl: state.url!,
+                            code: group.inviteCode,
+                            groupName: group.name,
+                          );
+                        }
+                      },
                 child: const Text('开启'),
               ),
       ),
@@ -1157,10 +1244,24 @@ class _CollabStrip extends ConsumerWidget {
 }
 
 /// 加入局域网小组的对话框。三个字段：对方地址、邀请码、我的称呼。
+///
+/// 扫码进入时地址/邀请码已预填并自动提交；手动进入时保持原有交互。
 class _JoinCollabDialog extends ConsumerStatefulWidget {
-  const _JoinCollabDialog({required this.initialName});
+  const _JoinCollabDialog({
+    required this.initialName,
+    this.initialAddress,
+    this.initialCode,
+    this.scannedGroupName,
+    this.autoSubmit = false,
+  });
 
   final String initialName;
+  final String? initialAddress;
+  final String? initialCode;
+
+  /// 二维码里的组名，只用于确认提示。
+  final String? scannedGroupName;
+  final bool autoSubmit;
 
   @override
   ConsumerState<_JoinCollabDialog> createState() => _JoinCollabDialogState();
@@ -1173,6 +1274,19 @@ class _JoinCollabDialogState extends ConsumerState<_JoinCollabDialog> {
   bool _busy = false;
   String? _step;
   String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _addr.text = widget.initialAddress ?? '';
+    _code.text = widget.initialCode ?? '';
+    if (widget.autoSubmit) {
+      // 扫码即加入：等第一帧把对话框渲染出来再自动发起，用户能看到进度。
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _submit();
+      });
+    }
+  }
 
   @override
   void dispose() {
@@ -1226,15 +1340,33 @@ class _JoinCollabDialogState extends ConsumerState<_JoinCollabDialog> {
     return PopScope(
       canPop: !_busy,
       child: AlertDialog(
-        title: const Text('加入局域网小组'),
+        title: Text(
+            widget.initialAddress == null ? '加入局域网小组' : '扫码加入小组'),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              if (widget.initialAddress != null)
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(bottom: 12),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.primaryContainer.withValues(alpha: 0.45),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    '已从二维码识别'
+                    '${(widget.scannedGroupName ?? '').trim().isEmpty ? '' : '：组名「${widget.scannedGroupName!.trim()}」'}',
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ),
               Text(
-                '组主在自己的小组页开启协作后，会显示地址与邀请码。'
-                '两台设备需要连同一个 Wi-Fi。',
+                widget.initialAddress == null
+                    ? '组主在自己的小组页开启协作后，会显示二维码（也可手动填地址与邀请码）。'
+                        '两台设备需要连同一个 Wi-Fi。'
+                    : '正在加入，若失败请确认两台设备连了同一个 Wi-Fi，或修改下面的地址重试。',
                 style: theme.textTheme.bodySmall?.copyWith(
                     color: theme.colorScheme.onSurfaceVariant, height: 1.5),
               ),
