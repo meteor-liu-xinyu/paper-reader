@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:drift/native.dart' show SqliteException;
@@ -14,7 +13,6 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import '../core/annotation_export.dart';
 import '../core/citation.dart';
 import '../core/margin_rail_layout.dart';
-import '../core/page_column.dart';
 import '../data/collab_queries.dart';
 import '../data/database.dart';
 import '../data/library_queries.dart';
@@ -40,18 +38,10 @@ const Map<String, Color> kAnnotationColors = {
   'pink': Color(0x80F48FB1),
 };
 
-/// "铺满正文"相对"适配页宽"的放大倍数。
-///
-/// 默认打开是页宽 100%（整页宽度可见），这是最能判断版式的起点；这个倍数
-/// 只在用户主动点「铺满正文」时用：单栏论文的正文占七成页宽，裁掉页边距
-/// 只有 1.4 倍，手机上依然偏小，兜到 1.6 倍后字号才接近纸面。
-const double _kMinReadableZoom = 1.6;
-
 /// 缩放面板的范围，以"页宽适配"为 100%。
 ///
-/// 下限就是 100%：再往小缩只会把字缩小，屏幕上没有任何可读性收益
-/// （要看整页版式的话 100% 已经能看到一页的宽度）。
-const double _kZoomMin = 1.0;
+/// 下限 50%：可以缩小看整页版式/双页对照；放大用于看细节。
+const double _kZoomMin = 0.5;
 const double _kZoomMax = 4.0;
 
 /// 高亮画在 ColorFiltered 之内，会随页面一起被反色；
@@ -128,27 +118,17 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
   // 移动端阅读：默认全屏沉浸，工具栏浮在页面上、点一下切换。
   bool _chrome = false;
   bool _tipVisible = true;
-  // true = 自动贴合模式（打开、旋屏、翻页都回到目标摆放）。
-  // 目标摆放由 [_fitColumn] 决定：默认整页页宽（100%），用户点「铺满正文」
-  // 后才切到检测出的正文列。手选过缩放倍率后置 false。
+  // true = 自动贴合页宽模式（打开、旋屏、翻页后回到页宽 100%）。
+  // 用户手选过缩放倍率（面板 / 双击 / 捏合）后置 false，不再自动回贴。
   bool _fitWidth = true;
-  // 自动贴合的目标列；默认整页，铺满正文模式下是检测到的正文列。
-  TextColumn _fitColumn = TextColumn.fullPage;
-  // true = 自动贴合按正文列（用户点过「铺满正文」）；false = 按页宽 100%。
-  bool _fillColumnMode = false;
   // 上次构建时的屏幕方向；null = 还没测过。
   bool? _landscape;
   // 上次构建时页边批注条是否占位。用它识别"让出的宽度变了"，补一次适配。
   bool? _railShown;
 
-  // ---- 正文列（决定放大多少） ----
-  // 按页缓存检测结果；null = 该页没有文本层（扫描件），退回整页宽度。
-  final Map<int, TextColumn?> _columnCache = {};
-  // 正文模式最近一次实际应用的缩放。用户手动缩放过之后就不再自动对齐。
-  double _readableZoom = 0;
   Timer? _alignTimer;
   bool _aligning = false;
-  // 搜索跳转期间暂停"回贴正文左缘"，避免把命中位置推出屏幕。
+  // 搜索跳转期间暂停"翻页自动回贴"，避免把命中位置推出屏幕。
   bool _searchJumping = false;
   Timer? _searchJumpTimer;
   // 底栏缩放百分比，取整后缓存，避免捏合时每帧重建。
@@ -600,15 +580,13 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
   void _persist() {
     if (_page < 1) return;
     // 记下这次阅读姿态：下次打开同一附件直接恢复，不用每篇重新调。
-    // manual 才存百分比；page/column 由模式本身决定倍率。
-    final mode = !_fitWidth
-        ? 'manual'
-        : (_fillColumnMode ? 'column' : 'page');
+    // manual 才存百分比；page 模式由页宽本身决定倍率。
+    final mode = _fitWidth ? 'page' : 'manual';
     final percent = mode == 'manual' ? _zoomPercent() : null;
     unawaited(_db.saveReadingProgress(widget.attachmentId, _page,
         userId: _userId,
         zoomMode: mode,
-        zoomPercent: percent?.clamp(100.0, 400.0).toDouble()));
+        zoomPercent: percent?.clamp(50.0, 400.0).toDouble()));
   }
 
   void _scheduleSave() {
@@ -649,14 +627,42 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
 
   /// 跳到某处命中。搜索期间要压住"翻页后回贴正文左缘"的逻辑，
   /// 否则命中位置会被重新对齐推出屏幕。
+  /// 跳到某处命中，并把命中位置放到屏幕中央。
+  ///
+  /// 先交给 `PdfTextSearcher.goToMatch`（它负责更新"第几个命中"的状态），
+  /// 再按命中矩形自己算一次居中矩阵：pdfrx 的 `ensureVisible` 只保证命中
+  /// "在视口内"，靠近页顶时会停在边缘、甚至被顶栏挡住，看起来就是
+  /// "定位偏上、内容不在屏幕里"。
   Future<void> _goToMatch(PdfPageTextRange match) async {
     _alignTimer?.cancel();
     _searchJumpTimer?.cancel();
+    _alignAfterJump = false;
     _searchJumping = true;
     _searchJumpTimer = Timer(const Duration(seconds: 2), () {
       _searchJumping = false;
     });
-    await _searcher?.goToMatch(match);
+    try {
+      await _searcher?.goToMatch(match);
+    } catch (_) {
+      // 文本层尚未就绪：下面的居中会失败，保持 pdfrx 的位置即可。
+    }
+    try {
+      if (_controller.isReady) {
+        final rect = _controller.calcRectForRectInsidePage(
+          pageNumber: match.pageNumber,
+          rect: match.bounds,
+        );
+        final matrix = _controller.makeMatrixInSafeRange(
+          _controller.calcMatrixFor(rect.center,
+              zoom: _controller.currentZoom),
+        );
+        // 瞬时贴到位，避免在 pdfrx 的动画之后再播一段动画。
+        _controller.value = matrix;
+        if (mounted) setState(() => _page = match.pageNumber);
+        _scheduleSave();
+        _controller.invalidate();
+      }
+    } catch (_) {}
   }
 
   void _jumpRelative(int delta) {
@@ -1091,7 +1097,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
           // 把人从"刚滚到的下半页"拽回页顶，等于每页跳半屏。
           if (_alignAfterJump) {
             _alignAfterJump = false;
-            _scheduleColumnAlign();
+            _schedulePageAlign();
           }
         },
         onGeneralTap: (context, controller, details) {
@@ -1163,9 +1169,8 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
       // 但不改倍率语义，会停在按旧宽度算出来的比例上。
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        if (_fillColumnMode) {
-          unawaited(_applyReadable(duration: const Duration(milliseconds: 160)));
-        } else {
+        // 手动缩放过就保持用户视角；否则按新宽度重新贴合页宽。
+        if (_fitWidth) {
           unawaited(_applyPageWidth(duration: const Duration(milliseconds: 160)));
         }
       });
@@ -1583,8 +1588,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     final clampedScale = scale.clamp(_kZoomMin, _kZoomMax);
     final target =
         (base * clampedScale).clamp(_controller.minScale, _controller.maxScale);
-    // 手选倍率就不再自动回贴列左缘，翻页保持用户选的倍率。
-    _readableZoom = 0;
+    // 手选倍率后不再自动回贴页宽，翻页保持用户选的倍率。
     if (_fitWidth) setState(() => _fitWidth = false);
     unawaited(_controller.setZoom(_controller.centerPosition, target));
   }
@@ -1622,7 +1626,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
                   value: value,
                   min: _kZoomMin,
                   max: _kZoomMax,
-                  // 100%–400%，每格 5%
+                  // 50%–400%，每格 5%
                   divisions: ((_kZoomMax - _kZoomMin) * 20).round(),
                   label: '${(value * 100).round()}%',
                   onChanged: (v) => setSheetState(() => value = v),
@@ -1630,6 +1634,11 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
                 ),
                 Row(
                   children: [
+                    _zoomPreset(theme, '50%', () {
+                      setSheetState(() => value = 0.5);
+                      _applyZoomScale(0.5);
+                    }),
+                    const SizedBox(width: 8),
                     _zoomPreset(theme, '100%', () {
                       setSheetState(() => value = 1.0);
                       _applyZoomScale(1.0);
@@ -1639,20 +1648,11 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
                       setSheetState(() => value = 2.0);
                       _applyZoomScale(2.0);
                     }),
-                    const SizedBox(width: 8),
-                    // 打开时是页宽 100%；正文只有七成页宽的单栏论文会觉得字小。
-                    // 这一颗就是"按检测到的正文列铺满"，代价是要横向拖动。
-                    _zoomPreset(theme, '铺满正文', () {
-                      Navigator.of(sheetContext).pop();
-                      setState(() => _fitWidth = true);
-                      unawaited(_applyReadable(
-                          duration: const Duration(milliseconds: 180)));
-                    }),
                   ],
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  '100% = 页宽正好铺满屏幕 · 字小可点「铺满正文」',
+                  '100% = 页宽正好铺满屏幕 · 50% 可看整页版式，双指放大看细节',
                   textAlign: TextAlign.center,
                   style: theme.textTheme.labelSmall
                       ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
@@ -1683,21 +1683,17 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     await _applyPageWidth(duration: const Duration(milliseconds: 180));
   }
 
-  /// 打开时恢复上次的阅读姿态：铺满正文 / 手动倍率。
+  /// 打开时恢复上次的阅读姿态（仅手动倍率；页宽是默认起点不用重放）。
   ///
-  /// 只恢复非默认姿态；`page`（页宽 100%）是每次打开的自然起点，不用重放。
+  /// 旧版本可能存过 `column`（已移除的「铺满正文」），这里按默认页宽处理。
   Future<void> _restoreViewState({int attempt = 0}) async {
     try {
       final record = await _db.loadReadingProgress(widget.attachmentId,
           userId: _userId);
       if (!mounted || record == null) return;
-      if (record.zoomMode == 'column') {
-        await _applyReadable(duration: const Duration(milliseconds: 120));
-        return;
-      }
       if (record.zoomMode != 'manual') return;
       final percent = record.zoomPercent;
-      if (percent == null || percent < 100 || percent > 400) return;
+      if (percent == null || percent < 50 || percent > 400) return;
       if (_fitWidthZoom() == null) {
         // 首次布局可能还没完成，稍后补一次（与 fit 的重试同节奏）。
         if (attempt < 3) {
@@ -1712,40 +1708,14 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     }
   }
 
-  // ------------------------------------------------------------ 正文列适配
-
-  /// 取某页的正文列。检测要读文本层，结果按页缓存，翻页回来不再重算。
-  Future<TextColumn?> _columnFor(int pageNumber) async {
-    if (_columnCache.containsKey(pageNumber)) return _columnCache[pageNumber];
-    TextColumn? column;
-    try {
-      final pages = _controller.pages;
-      if (pageNumber >= 1 && pageNumber <= pages.length) {
-        final page = pages[pageNumber - 1];
-        final text = await page.loadText();
-        if (text != null) {
-          column =
-              detectTextColumn(text.charRects, Size(page.width, page.height));
-        }
-      }
-    } catch (_) {
-      // 文档已释放或该页无文本层：按无检测结果处理。
-      column = null;
-    }
-    _columnCache[pageNumber] = column;
-    return column;
-  }
+  // ------------------------------------------------------------ 页宽适配
 
   /// 打开、旋屏后的默认摆放：整页按页宽铺满，即缩放 100%。
   ///
-  /// 不检测正文列：一进来就把画面移到某一栏，既看不到版式，也丢掉了
-  /// "我在论文哪一页的哪个位置"这个整体感。字嫌小由用户自己决定：
-  /// 缩放面板（100%–400%）、双击（100→200→300→100）、捏合都可用。
+  /// 字嫌小由用户自己决定：缩放面板（50%–400%）、双击、捏合都可用。
   Future<void> _applyPageWidth(
       {Duration duration = Duration.zero, int attempt = 0}) async {
-    _fitColumn = TextColumn.fullPage;
-    _fillColumnMode = false;
-    final applied = _applyColumn(_page, TextColumn.fullPage, duration: duration);
+    final applied = _applyPageWidthOnce(duration: duration);
     // 首次布局可能还没完成，稍后补一次，否则会停在默认倍率上。
     if (!applied && attempt < 3 && mounted) {
       await Future<void>.delayed(const Duration(milliseconds: 120));
@@ -1755,57 +1725,14 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     }
   }
 
-  Future<void> _applyReadable(
-      {Duration duration = Duration.zero, int attempt = 0}) async {
-    final pageNumber = _page;
-    final column = await _columnFor(pageNumber);
-    if (!mounted) return;
-    _fitColumn = column ?? TextColumn.fullPage;
-    _fillColumnMode = true;
-    final applied = _applyColumn(pageNumber, _fitColumn,
-        duration: duration, fillColumn: true);
-    // 首次布局可能还没完成，稍后补一次，否则会一直停在"适配页面"的小字上。
-    if (!applied && attempt < 3 && mounted) {
-      await Future<void>.delayed(const Duration(milliseconds: 120));
-      if (mounted) {
-        await _applyReadable(duration: duration, attempt: attempt + 1);
-      }
-    }
-  }
-
-  /// 正文模式的目标缩放。
-  ///
-  /// 一列铺满屏宽是最自然的摆法，但单栏论文正文本来就占七成页宽，
-  /// 铺满只有 1.4 倍，手机上依然偏小；因此再兜一个"最小可读倍率"，
-  /// 宁可让一行略超出屏幕、用手横拖，也不让人眯眼看。
-  double _readableZoomFor(TextColumn column, double fitWidthZoom) {
-    final byColumn = fitWidthZoom / column.widthRatio;
-    final floor = fitWidthZoom * _kMinReadableZoom;
-    return math
-        .max(byColumn, floor)
-        .clamp(fitWidthZoom,
-            math.min(_controller.maxScale, fitWidthZoom * 4.5))
-        .toDouble();
-  }
-
-  /// 把当前页按目标摆放铺到屏幕上。
-  ///
-  /// [zoom] 为空时：默认按页宽 100%（整页宽度可见）；[fillColumn] 为真时按
-  /// 正文列铺满（单栏约 160%，双栏约 290%）。
-  /// 翻页对齐时传入当前缩放，只挪位置不改倍率。
-  /// 返回是否真的应用了（布局未就绪时返回 false，调用方可以重试）。
-  bool _applyColumn(
-    int pageNumber,
-    TextColumn column, {
-    Duration duration = Duration.zero,
-    double? zoom,
-    bool fillColumn = false,
-  }) {
+  /// 把当前页按页宽铺到屏幕上；[zoom] 为空时用页宽适配倍率，翻页对齐时
+  /// 传入当前缩放只挪位置不改倍率。返回是否真的应用了。
+  bool _applyPageWidthOnce({Duration duration = Duration.zero, double? zoom}) {
     try {
       if (!_controller.isReady) return false;
       final pageLayouts = _controller.layout.pageLayouts;
-      if (pageNumber < 1 || pageNumber > pageLayouts.length) return false;
-      final pageRect = pageLayouts[pageNumber - 1];
+      if (_page < 1 || _page > pageLayouts.length) return false;
+      final pageRect = pageLayouts[_page - 1];
       final view = _controller.viewSize;
       if (view.width <= 0 || view.height <= 0 || pageRect.width <= 0) {
         return false;
@@ -1813,17 +1740,12 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
 
       final margin = _controller.params.margin;
       final fitWidthZoom = (view.width - margin * 2) / pageRect.width;
-      final target = zoom ??
-          (fillColumn
-              ? _readableZoomFor(column, fitWidthZoom)
-              : fitWidthZoom);
+      final target = zoom ?? fitWidthZoom;
       if (target <= 0) return false;
-      _readableZoom = target;
 
-      // 正文列左上角贴住视口左上角：右边和下面留给人拖动。
-      final left = pageRect.left + column.leftRatio * pageRect.width;
+      // 页面上边贴视口上边、横向居中：翻页后看到的是新页的顶部。
       final position = Offset(
-        left + view.width / (2 * target),
+        pageRect.left + pageRect.width / 2,
         pageRect.top + view.height / (2 * target),
       );
       final matrix = _controller.makeMatrixInSafeRange(
@@ -1844,38 +1766,19 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     }
   }
 
-  /// 翻页后重新贴合目标摆放。
+  /// 显式跳页后重新贴合页宽摆放。
   ///
-  /// 不重算缩放：只把新页挪回目标位置。整页 100% 时是"页居中"，
-  /// 铺满正文模式时是"正文列左缘贴屏"，双栏论文才不会停在两栏中间。
-  void _scheduleColumnAlign() {
+  /// 不重算缩放：只把新页挪回目标位置，避免跳页后停在页中间或页底。
+  void _schedulePageAlign() {
     if (!_fitWidth) return;
     _alignTimer?.cancel();
     _alignTimer = Timer(const Duration(milliseconds: 280), () {
       if (!mounted || !_fitWidth || _aligning) return;
-      // 搜索跳转后的翻页是"去命中位置"，不能再把人拽回列左缘。
+      // 搜索跳转是"去命中位置"，不能再把人拽回页顶。
       if (_searchJumping) return;
-      if (_readableZoom <= 0) return;
-      // 用户手动缩放过（双击、双指）就别抢他的视角。
-      if ((_controller.currentZoom - _readableZoom).abs() > _readableZoom * 0.08) {
-        return;
-      }
-      final pageNumber = _page;
-      // 整页模式没有"列"可检测，直接页居中；省一次文本层读取。
-      if (!_fillColumnMode) {
-        _applyColumn(pageNumber, TextColumn.fullPage,
-            zoom: _controller.currentZoom,
-            duration: const Duration(milliseconds: 140));
-        return;
-      }
-      unawaited(() async {
-        final column = await _columnFor(pageNumber);
-        if (!mounted) return;
-        _fitColumn = column ?? TextColumn.fullPage;
-        _applyColumn(pageNumber, _fitColumn,
-            zoom: _controller.currentZoom,
-            duration: const Duration(milliseconds: 140));
-      }());
+      _applyPageWidthOnce(
+          duration: const Duration(milliseconds: 140),
+          zoom: _controller.currentZoom);
     });
   }
 
@@ -2056,8 +1959,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
       } else {
         scale = 1.0;
       }
-      // 双击视为手选倍率：关掉正文列模式的自动回贴。
-      _readableZoom = 0;
+      // 双击视为手选倍率：之后翻页不再自动回贴页宽。
       if (_fitWidth) setState(() => _fitWidth = false);
 
       // setZoom 的 position 是文档坐标；把点击处从屏幕坐标反算回去，
