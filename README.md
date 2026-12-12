@@ -12,7 +12,7 @@
 |---|---|
 | 文献管理 | 条目 CRUD、多级集合、标签、作者、三态阅读状态、纯文本笔记、软删除与回收站 |
 | 检索 | 组合筛选（状态 / 年份 / 集合子树 / 标签 / 作者）+ FTS5 全文检索（中文 bigram） |
-| 导入 | DOI（CrossRef + Unpaywall）、arXiv 检索、本地 PDF；在线来源**先查询、挑选后导入**，导入时默认连同开放获取 PDF 一起落盘 |
+| 导入 | **在线检索（OpenAlex 全学科 + arXiv）**：标题/关键词/作者、`title:`/`author:`/`year:` 语法、年份与开放全文筛选、相关度/被引/最新排序、分页加载、摘要预览、结果卡片显示被引与全文状态；**DOI**（CrossRef + Unpaywall）与**本地 PDF**；在线来源先查询、挑选后导入，导入时默认连同开放获取 PDF 一起落盘 |
 | 阅读 | 全屏沉浸（点按切工具栏）、缩放面板（**50%–400%**，预设 50/100/200%、滑块 5% 步进）、捏合 / 双击缩放、续读、按用户阅读进度、滑块翻页与页码跳转、目录跳转、文档内搜索（命中高亮 + **跳转居中**）、**PDF 内外链接点击**（引用跳页 / DOI 开浏览器）、**阅读常亮**、**按篇记忆阅读姿态**、**页书签**、夜间反色、**双栏对照阅读**（左右各开一篇论文，需宽度 ≥ 620dp） |
 | 标注 | 自由选区高亮（4 色）、批注与回复、PDF 坐标锚点 + SHA-256 去重、点高亮弹出批注、右侧页边常驻批注条（只列有文字的批注、按行高贴排、可关）、有批注处不填色只画行底细线（不遮字）、标注列表按页分组、**选中文字复制 / 复制引用 / 搜词**、**导出 Markdown（含回复）** |
 | 协作 | 共读小组（邀请码 / owner·editor·reader 角色）、**扫码加入**（组主出示二维码，成员一扫即入；手动输入地址与邀请码保留为兜底）、论文共享、活动流、共读者进度面板；权限由数据库触发器兜底 |
@@ -26,7 +26,7 @@
 ```bash
 flutter pub get
 dart run build_runner build        # 生成 Drift 代码
-flutter test                       # 184 个用例
+flutter test                       # 198 个用例
 flutter run -d <device>
 ```
 
@@ -109,15 +109,18 @@ lib/
     settings_store.dart        阅读偏好与联系邮箱（系统安全存储）
   import/
     source_adapter.dart        适配器契约与解析工具
+    search_query.dart          在线检索式解析（title:/author:/year:/短语/排除）
+    openalex_search.dart       OpenAlex 检索（全学科、被引数、OA 全文直链、分页）
+    arxiv_search.dart          arXiv 检索（AND 语义、ti:/au:/年份、分页）
     doi_adapter.dart           CrossRef 为主、doi.org 内容协商兜底
-    arxiv_adapter.dart         Atom XML 解析
+    arxiv_adapter.dart         Atom XML 解析（在线检索与导入共用）
     pdf_source.dart            从 Unpaywall / CrossRef 响应里提取全文地址
     pdf_download.dart          在线全文下载（%PDF- 校验、体积上限、按域名节流）
     pdf_import_service.dart    PDF 元数据补全降级链
     pipeline.dart              统一管道：取全文 → 解析归并 → 分块事务 → 四态摘要
     rate_limiter.dart          串行节流 + Retry-After + 指数退避
   ui/                        页面与组件（含阅读器标注、小组页、身份/活动卡）
-test/                        数据库、迁移、标注、协作、局域网协作、管道、导入预览、文本、限流、附件测试（184 例）
+test/                        数据库、迁移、标注、协作、局域网协作、管道、导入预览、在线检索、限流、附件测试（198 例）
 tool/seed_pdfium.sh          PDFium 二进制预置
 tool/make_icons.py           应用图标生成（Android mipmap + 自适应图标前景 + iOS 全套）
 tool/app_icon_1024.png       图标母版预览
@@ -203,7 +206,8 @@ tool/app_icon_1024.png       图标母版预览
 - 标注为文本层选区，扫描版 PDF（无文本层）无法高亮；手写 / 自由图形标注不做。
 - 一次选区跨页时只取第一页，锚点与矩形以单页为单位。
 - 不做跨库 PDF 全文索引，也不做与外部文献管理软件的双向同步。
-- 在线导入的全文只覆盖**开放获取**：arXiv 全覆盖；DOI 依赖 Unpaywall（需在设置里填邮箱）或 CrossRef 的 TDM 链接；订阅期刊且无 OA 版本时只入库元数据，摘要里会单列"未取到全文"。
+- 在线导入的全文只覆盖**开放获取**：arXiv 全覆盖；OpenAlex 优先用 `best_oa_location.pdf_url`，有 arXiv ID 时自动用 arXiv 官方 PDF；DOI 依赖 Unpaywall（需在设置里填邮箱）或 CrossRef 的 TDM 链接；订阅期刊且无 OA 版本时只入库元数据，摘要里会单列"未取到全文"。
+- **在线检索的取舍**：OpenAlex 免 key 时与同网络 IP 共享每日免费额度（约 100 次检索），额度耗尽会提示限流；arXiv 官方要求 3 秒/次，翻页会明显变慢。OpenAlex 没有排除词语法（`-survey` 只在 arXiv 生效），arXiv 没有被引数（选「被引最多」会自动退回相关度）。
 - **没有备份/导出/恢复入口**：数据只在应用私有目录，换机、重装或误点「清除全部数据」后无法找回。
   升级数据库前也不会自动备份，这是当前最需要补的一块（计划中）。
 - **双栏对照阅读需要宽屏**：两栏并排要求窗口宽度 ≥ 620dp（平板、桌面、手机横屏）。

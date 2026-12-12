@@ -394,6 +394,7 @@ class _PreviewTile extends StatelessWidget {
       if (record.authors.isNotEmpty) _authorLine(record.authors),
       if (record.year != null) '${record.year}',
       if (record.venue?.isNotEmpty ?? false) record.venue!,
+      if (record.citationCount != null) '被引 ${record.citationCount}',
     ].join(' · ');
 
     return InkWell(

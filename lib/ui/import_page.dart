@@ -5,12 +5,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../data/database.dart';
-import '../import/arxiv_adapter.dart';
 import '../import/doi_adapter.dart';
 import '../import/import_record.dart';
+import '../import/search_query.dart';
 import '../import/source_adapter.dart';
 import '../providers.dart';
 import 'import_preview_page.dart';
+import 'online_search_page.dart';
 import 'settings_page.dart' show SettingsPage;
 
 class ImportPage extends ConsumerStatefulWidget {
@@ -22,8 +23,8 @@ class ImportPage extends ConsumerStatefulWidget {
 
 class _ImportPageState extends ConsumerState<ImportPage> {
   final _doiController = TextEditingController();
-  final _arxivController = TextEditingController();
-  int _arxivMax = 20;
+  final _onlineController = TextEditingController();
+  SearchSourceKind _onlineSource = SearchSourceKind.openAlex;
   bool _running = false;
   // 查询阶段：只取数不写库，结果交给预览页挑选。
   bool _querying = false;
@@ -35,7 +36,7 @@ class _ImportPageState extends ConsumerState<ImportPage> {
   @override
   void dispose() {
     _doiController.dispose();
-    _arxivController.dispose();
+    _onlineController.dispose();
     super.dispose();
   }
 
@@ -178,12 +179,23 @@ class _ImportPageState extends ConsumerState<ImportPage> {
     ));
   }
 
-  Future<void> _importArxiv() async {    final query = _arxivController.text.trim();
+  Future<void> _openOnlineSearch() async {
+    final query = _onlineController.text.trim();
     if (query.isEmpty) {
-      setState(() => _error = '请输入检索词');
+      setState(() => _error = '请输入标题、关键词或作者');
       return;
     }
-    await _query(ArxivAdapter(query, maxResults: _arxivMax));
+    final report = await Navigator.of(context).push<ImportReport>(
+      MaterialPageRoute(
+        builder: (_) => OnlineSearchPage(
+          initialQuery: query,
+          initialSource: _onlineSource,
+        ),
+      ),
+    );
+    if (report == null || !mounted) return;
+    setState(() => _report = report);
+    ref.read(dbRevisionProvider.notifier).bump();
   }
 
   Future<void> _importPdf() async {
@@ -320,31 +332,55 @@ class _ImportPageState extends ConsumerState<ImportPage> {
           ),
           const SizedBox(height: 12),
           _SourceCard(
-            icon: Icons.science_outlined,
-            title: 'arXiv 检索',
-            subtitle: '只在选中后下载全文。限流 3 秒/次且单连接，检索会稍慢。',
+            icon: Icons.travel_explore,
+            title: '在线检索',
+            subtitle:
+                'OpenAlex 覆盖全学科（含被引数、开放全文直链）；arXiv 适合预印本。'
+                '结果支持筛选、排序与分页，选中后再导入。',
             child: Column(
               children: [
                 TextField(
-                  controller: _arxivController,
-                  decoration: const InputDecoration(hintText: '例如 diffusion model'),
-                  onSubmitted: (_) => _importArxiv(),
+                  controller: _onlineController,
+                  textInputAction: TextInputAction.search,
+                  onSubmitted: (_) => _openOnlineSearch(),
+                  decoration: const InputDecoration(
+                    hintText: '标题 / 关键词 / 作者，如 attention is all you need',
+                    isDense: true,
+                  ),
                 ),
                 const SizedBox(height: 10),
                 Row(
                   children: [
-                    const Text('条数'),
-                    const SizedBox(width: 12),
-                    DropdownButton<int>(
-                      value: _arxivMax,
-                      onChanged: (v) => setState(() => _arxivMax = v ?? 20),
-                      items: const [10, 20, 50]
-                          .map((n) => DropdownMenuItem(value: n, child: Text('$n')))
-                          .toList(),
+                    DropdownButton<SearchSourceKind>(
+                      value: _onlineSource,
+                      isDense: true,
+                      underline: const SizedBox.shrink(),
+                      items: [
+                        for (final source in SearchSourceKind.values)
+                          DropdownMenuItem(
+                            value: source,
+                            child: Text(source.label),
+                          ),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) setState(() => _onlineSource = v);
+                      },
                     ),
-                    const Spacer(),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        _onlineSource.hint,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .onSurfaceVariant,
+                            ),
+                      ),
+                    ),
                     FilledButton.tonal(
-                      onPressed: _running || _querying ? null : _importArxiv,
+                      onPressed: _running ? null : _openOnlineSearch,
                       child: const Text('检索'),
                     ),
                   ],

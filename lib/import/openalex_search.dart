@@ -1,0 +1,214 @@
+import '../core/text_util.dart';
+import 'http_client.dart';
+import 'import_record.dart';
+import 'rate_limiter.dart';
+import 'search_query.dart';
+import 'source_adapter.dart';
+
+/// OpenAlex 检索源：全学科元数据 + 被引数 + 开放获取直链。
+///
+/// 官方 API 免 key；带 `mailto` 时进礼貌池。检索/翻页/筛选都在服务端完成，
+/// 结果映射成管道统一的 [ImportRecord]，与 DOI / arXiv 导入共用去重与入库。
+class OpenAlexSearchSource {
+  OpenAlexSearchSource({this.mailto, SourceHttpClient? client})
+      : _client = client ??
+            SourceHttpClient(
+              baseUrl: 'https://api.openalex.org',
+              policy: RateLimitPolicy.openAlex,
+            );
+
+  final String? mailto;
+  final SourceHttpClient _client;
+
+  Future<SearchPageResult> search(SearchRequest request) async {
+    final params = buildOpenAlexParams(request, mailto: mailto);
+    final response = await _client.get('/works', query: params);
+    final data = response.data;
+    if (data is! Map) {
+      throw SourceHttpException('OpenAlex 返回格式异常');
+    }
+    final rawResults = data['results'];
+    final records = <ImportRecord>[];
+    if (rawResults is List) {
+      for (final raw in rawResults) {
+        if (raw is! Map) continue;
+        final record = openAlexWorkToRecord(raw.cast<String, dynamic>());
+        if (record != null) records.add(record);
+      }
+    }
+    final meta = data['meta'];
+    int? total;
+    if (meta is Map && meta['count'] is int) total = meta['count'] as int;
+    final loaded = request.page * request.pageSize + records.length;
+    // OpenAlex 基于页码的翻页最多到 10000 条，超过会被服务端拒绝。
+    const pageCap = 10000;
+    final hasMore = records.isNotEmpty &&
+        (total != null
+            ? loaded < total && loaded < pageCap
+            : records.length >= request.pageSize && loaded < pageCap);
+    return SearchPageResult(records: records, total: total, hasMore: hasMore);
+  }
+
+  void close() => _client.close();
+}
+
+/// 把检索式/筛选/排序翻译成 OpenAlex 查询参数。拆成纯函数方便单测。
+///
+/// 关键词走 `title_and_abstract.search` 过滤器（显式 AND 语义），比不带引号的
+/// `search`（全文 OR，动辄几百万条）精确得多；排序仍按 OpenAlex 的
+/// "best matches first"。排除词 OpenAlex 没有对应的过滤语法，这里忽略。
+Map<String, dynamic> buildOpenAlexParams(
+  SearchRequest request, {
+  String? mailto,
+}) {
+  final parsed = parseSearchQuery(request.query);
+  final params = <String, dynamic>{
+    'per-page': request.pageSize,
+    'page': request.page + 1,
+  };
+  if (mailto != null && mailto.trim().isNotEmpty) {
+    params['mailto'] = mailto.trim();
+  }
+
+  final filters = <String>[];
+  for (final term in parsed.freeTerms) {
+    filters.add('title_and_abstract.search:${_openAlexFilterValue(term)}');
+  }
+  for (final term in parsed.titleTerms) {
+    filters.add('title.search:${_openAlexFilterValue(term)}');
+  }
+  if (parsed.authorTerms.isNotEmpty) {
+    filters.add('raw_author_name.search:${parsed.authorTerms.join('|')}');
+  }
+  final yearFrom = request.filters.yearFrom ?? parsed.yearFrom;
+  final yearTo = request.filters.yearTo ?? parsed.yearTo;
+  if (yearFrom != null) filters.add('from_publication_date:$yearFrom-01-01');
+  if (yearTo != null) filters.add('to_publication_date:$yearTo-12-31');
+  if (request.filters.onlyOpenAccess) filters.add('is_oa:true');
+  if (filters.isNotEmpty) params['filter'] = filters.join(',');
+
+  switch (request.sort) {
+    case SearchSort.relevance:
+      break;
+    case SearchSort.cited:
+      params['sort'] = 'cited_by_count:desc';
+      break;
+    case SearchSort.newest:
+      params['sort'] = 'publication_date:desc';
+      break;
+  }
+  return params;
+}
+
+String _openAlexFilterValue(String term) {
+  final value = term.trim().replaceAll(',', ' ');
+  if (value.contains(' ')) return '"$value"';
+  return value;
+}
+
+/// OpenAlex work JSON → 管道记录。纯函数，缺字段时返回 null 而不是抛异常。
+ImportRecord? openAlexWorkToRecord(Map<String, dynamic> work) {
+  final title = (work['title'] ?? work['display_name'] ?? '').toString().trim();
+  final doi = normalizeDoi(work['doi']?.toString());
+  final year = _asInt(work['publication_year']);
+
+  final authors = <String>[];
+  final authorships = work['authorships'];
+  if (authorships is List) {
+    for (final a in authorships) {
+      if (a is! Map) continue;
+      final author = a['author'];
+      final name = author is Map ? author['display_name']?.toString().trim() : null;
+      if (name != null && name.isNotEmpty) authors.add(name);
+    }
+  }
+
+  final locations = work['locations'];
+  String? arxivId;
+  if (locations is List) {
+    for (final loc in locations) {
+      if (loc is! Map) continue;
+      for (final key in const ['landing_page_url', 'pdf_url']) {
+        final id = normalizeArxivId(loc[key]?.toString());
+        if (id != null) {
+          arxivId = id;
+          break;
+        }
+      }
+      if (arxivId != null) break;
+    }
+  }
+
+  String? venue;
+  final primary = work['primary_location'];
+  if (primary is Map) {
+    final source = primary['source'];
+    if (source is Map) venue = source['display_name']?.toString().trim();
+  }
+
+  final abstractText = reconstructOpenAlexAbstract(work['abstract_inverted_index']);
+
+  // 优先取可直下的 PDF；只有 landing page（HTML）时不当作全文地址，
+  // 否则下载器会把网页存成 .pdf。
+  String? pdfUrl;
+  for (final key in const ['best_oa_location', 'primary_location']) {
+    final loc = work[key];
+    if (loc is! Map) continue;
+    final candidate = loc['pdf_url']?.toString();
+    if (candidate != null && candidate.trim().isNotEmpty) {
+      pdfUrl = candidate.trim();
+      break;
+    }
+  }
+
+  final openAlexId = work['id']?.toString();
+  final sourceKey = doi ??
+      arxivId ??
+      openAlexId?.replaceFirst(RegExp(r'^https?://openalex\.org/'), '');
+
+  if (sourceKey == null || sourceKey.isEmpty) return null;
+
+  // OpenAlex 给 arXiv DOI 时不一定带 pdf_url，但 arXiv 全文永远公开：
+  // 有 arXiv ID 就直接用官方 PDF 地址，避免结果被标成"仅元数据"。
+  final resolvedPdfUrl =
+      pdfUrl ?? (arxivId == null ? null : 'https://arxiv.org/pdf/$arxivId');
+
+  return ImportRecord(
+    sourceType: 'openalex',
+    sourceKey: sourceKey,
+    title: title.isEmpty ? null : title,
+    abstractText: abstractText,
+    doi: doi,
+    arxivId: arxivId,
+    venue: venue,
+    year: year,
+    itemType: mapItemType(work['type']?.toString()),
+    authors: authors,
+    citationCount: _asInt(work['cited_by_count']),
+    pdfUrl: resolvedPdfUrl,
+    pdfName: title.isEmpty ? null : title,
+    metadataStatus: title.isEmpty ? 'partial' : 'complete',
+  );
+}
+
+/// OpenAlex 摘要用倒排索引表示，按位置还原成正常文本。
+String? reconstructOpenAlexAbstract(dynamic invertedIndex) {
+  if (invertedIndex is! Map) return null;
+  final positioned = <int, String>{};
+  invertedIndex.forEach((word, positions) {
+    if (positions is! List) return;
+    for (final p in positions) {
+      if (p is int) positioned[p] = word.toString();
+    }
+  });
+  if (positioned.isEmpty) return null;
+  final keys = positioned.keys.toList()..sort();
+  return keys.map((k) => positioned[k]!).join(' ');
+}
+
+int? _asInt(dynamic value) {
+  if (value is int) return value;
+  if (value is double) return value.round();
+  if (value is String) return int.tryParse(value);
+  return null;
+}

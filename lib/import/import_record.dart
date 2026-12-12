@@ -19,6 +19,7 @@ class ImportRecord {
     this.tags = const [],
     this.collectionNames = const [],
     this.sourceVersion,
+    this.citationCount,
     this.attachment,
     this.pdfUrl,
     this.pdfHeaders,
@@ -50,6 +51,7 @@ class ImportRecord {
         tags: tags,
         collectionNames: collectionNames,
         sourceVersion: sourceVersion,
+        citationCount: citationCount,
         attachment: attachment ?? this.attachment,
         pdfUrl: pdfUrl ?? this.pdfUrl,
         pdfHeaders: pdfHeaders ?? this.pdfHeaders,
@@ -91,6 +93,9 @@ class ImportRecord {
   final List<String> collectionNames;
   final int? sourceVersion;
   final AttachmentSeed? attachment;
+
+  /// 来源提供的被引次数（Crossref/arXiv 没有时为 null）。
+  final int? citationCount;
 
   /// 可下载的全文地址（arXiv 官方 PDF / Unpaywall 的 OA 链接）。
   /// 为空表示该来源拿不到全文。

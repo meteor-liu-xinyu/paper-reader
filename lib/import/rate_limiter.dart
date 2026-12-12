@@ -21,6 +21,11 @@ class RateLimitPolicy {
   /// CrossRef / DOI 无硬限流，但连续请求应节流。
   static const doi =
       RateLimitPolicy(minInterval: Duration(milliseconds: 350), maxRetries: 3);
+
+  /// OpenAlex 官方建议礼貌池（带 mailto）可到 10 次/秒；这里保守到 5 次/秒，
+  /// 翻页/连续检索也不会触发限流。
+  static const openAlex =
+      RateLimitPolicy(minInterval: Duration(milliseconds: 200), maxRetries: 3, maxConnections: 2);
 }
 
 /// 串行化的最小间隔节流器。
