@@ -6,9 +6,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../import/arxiv_search.dart';
 import '../import/import_record.dart';
 import '../import/openalex_search.dart';
+import '../import/pdf_download.dart';
+import '../import/pipeline.dart';
+import '../import/reference_library.dart';
 import '../import/search_query.dart';
 import '../providers.dart';
-import 'import_preview_page.dart';
 
 /// 在线检索结果页：OpenAlex / arXiv 二选一，支持筛选、排序、分页与摘要预览。
 ///
@@ -39,11 +41,16 @@ class _OnlineSearchPageState extends ConsumerState<OnlineSearchPage> {
 
   final List<ImportRecord> _records = [];
   final Set<int> _expanded = {};
+  final Set<int> _selected = {};
+  final Map<int, ReferenceLibraryHit?> _hits = {};
+  int _generation = 0;
   int _page = 0;
   int? _total;
   bool _hasMore = false;
   bool _loading = false;
   bool _searched = false;
+  bool _importing = false;
+  ImportProgress? _importProgress;
   String? _error;
 
   OpenAlexSearchSource? _openAlex;
@@ -73,7 +80,7 @@ class _OnlineSearchPageState extends ConsumerState<OnlineSearchPage> {
   ArxivSearchSource get _arxivSource => _arxiv ??= ArxivSearchSource();
 
   Future<void> _search({required bool reset}) async {
-    if (_loading) return;
+    if (_loading || _importing) return;
     final query = _queryController.text.trim();
     if (query.isEmpty) {
       setState(() {
@@ -92,6 +99,9 @@ class _OnlineSearchPageState extends ConsumerState<OnlineSearchPage> {
         _total = null;
         _hasMore = false;
         _expanded.clear();
+        _selected.clear();
+        _hits.clear();
+        _generation += 1;
       }
     });
     try {
@@ -115,6 +125,8 @@ class _OnlineSearchPageState extends ConsumerState<OnlineSearchPage> {
       });
       if (reset && result.records.isEmpty && mounted) {
         setState(() => _error = '没有找到匹配的论文，换个关键词或放宽筛选条件');
+      } else {
+        unawaited(_checkLibraryAndSelect());
       }
     } catch (e) {
       if (!mounted) return;
@@ -125,13 +137,44 @@ class _OnlineSearchPageState extends ConsumerState<OnlineSearchPage> {
     }
   }
 
+  /// 给新加载的结果核对"是否已在库"，并默认勾选未在库的条目。
+  Future<void> _checkLibraryAndSelect() async {
+    final gen = _generation;
+    final db = ref.read(databaseProvider);
+    final store = await ref.read(fileStoreProvider.future);
+    final userId = ref.read(currentUserIdProvider);
+    final pending = [
+      for (var i = 0; i < _records.length; i++)
+        if (!_hits.containsKey(i)) i,
+    ];
+    if (pending.isEmpty) return;
+    final autoSelect = <int>[];
+    for (final i in pending) {
+      final r = _records[i];
+      final hit = await findLibraryReference(
+        db,
+        store,
+        userId: userId,
+        doi: r.doi,
+        arxivId: r.arxivId,
+        sourceType: r.sourceType,
+        sourceKey: r.sourceKey,
+      );
+      if (!mounted || gen != _generation) return;
+      _hits[i] = hit;
+      if (hit == null) autoSelect.add(i);
+    }
+    if (!mounted || gen != _generation) return;
+    setState(() => _selected.addAll(autoSelect));
+  }
+
   Future<void> _loadMore() async {
-    if (_loading || !_hasMore) return;
+    if (_loading || _importing || !_hasMore) return;
     await _search(reset: false);
   }
 
   void _changeSource(SearchSourceKind source) {
-    if (source == _source) return;
+    if (source == _source || _importing) return;
     setState(() {
       _source = source;
       // arXiv 没有引用数，切过去时把"被引最多"退回相关度。
@@ -288,19 +331,77 @@ class _OnlineSearchPageState extends ConsumerState<OnlineSearchPage> {
     if (_searched) unawaited(_search(reset: true));
   }
 
-  Future<void> _openPreview() async {
-    if (_records.isEmpty) return;
-    final settings = ref.read(settingsProvider).value;
-    final report = await Navigator.of(context).push<ImportReport>(
-      MaterialPageRoute(
-        builder: (_) => ImportPreviewPage(
-          sourceType: _source.sourceType,
-          records: List.of(_records),
-          fetchPdf: settings?.importFetchPdf ?? true,
-        ),
-      ),
-    );
-    if (report != null && mounted) Navigator.of(context).pop(report);
+  void _toggleSelected(int index) {
+    if (_importing) return;
+    setState(() {
+      if (!_selected.add(index)) _selected.remove(index);
+    });
+  }
+
+  void _toggleAllSelected() {
+    if (_importing) return;
+    setState(() {
+      if (_selected.length == _records.length) {
+        _selected.clear();
+      } else {
+        _selected.addAll(List.generate(_records.length, (i) => i));
+      }
+    });
+  }
+
+  /// 直接在本页导入选中条目，完成后回到文献库首页。
+  Future<void> _importSelected() async {
+    if (_importing) return;
+    final picked = [
+      for (var i = 0; i < _records.length; i++)
+        if (_selected.contains(i)) _records[i],
+    ];
+    if (picked.isEmpty) return;
+    setState(() {
+      _importing = true;
+      _importProgress = null;
+    });
+    PdfDownloader? downloader;
+    try {
+      final db = ref.read(databaseProvider);
+      final store = await ref.read(fileStoreProvider.future);
+      final settings = ref.read(settingsProvider).value;
+      final fetchPdf = settings?.importFetchPdf ?? true;
+      downloader = fetchPdf ? PdfDownloader(store: store) : null;
+      final report = await ImportPipeline(
+        db,
+        downloader: downloader,
+        onProgress: (p) {
+          if (mounted) setState(() => _importProgress = p);
+        },
+      ).runRecords(_source.sourceType, picked);
+      ref.read(dbRevisionProvider.notifier).bump();
+      if (!mounted) return;
+      final imported = report.created + report.merged;
+      if (imported == 0) {
+        setState(() => _importing = false);
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('没有条目入库：${report.summary}'),
+        ));
+        return;
+      }
+      final messenger = ScaffoldMessenger.of(context);
+      ref.read(homeTabProvider.notifier).select(0);
+      Navigator.of(context).popUntil((route) => route.isFirst);
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(
+          content: Text('导入完成：${report.summary}'
+              '${report.pdfFailures.isNotEmpty ? ' · ${report.pdfFailures.length} 篇未取到全文' : ''}'),
+        ));
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _importing = false);
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('导入失败：$e')));
+    } finally {
+      downloader?.close();
+    }
   }
 
   @override
@@ -316,7 +417,7 @@ class _OnlineSearchPageState extends ConsumerState<OnlineSearchPage> {
               isLabelVisible: !_filters.isEmpty,
               child: const Icon(Icons.tune),
             ),
-            onPressed: _showFilters,
+            onPressed: _importing ? null : _showFilters,
           ),
         ],
       ),
@@ -340,7 +441,9 @@ class _OnlineSearchPageState extends ConsumerState<OnlineSearchPage> {
                 ),
                 const SizedBox(width: 8),
                 FilledButton.tonal(
-                  onPressed: _loading ? null : () => _search(reset: true),
+                  onPressed: (_loading || _importing)
+                      ? null
+                      : () => _search(reset: true),
                   child: const Text('检索'),
                 ),
               ],
@@ -441,22 +544,72 @@ class _OnlineSearchPageState extends ConsumerState<OnlineSearchPage> {
       bottomNavigationBar: _records.isEmpty
           ? null
           : SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
-                child: Row(
+              child: Container(
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.surface,
+                  boxShadow: const [
+                    BoxShadow(
+                        color: Color(0x1A000000),
+                        blurRadius: 8,
+                        offset: Offset(0, -2)),
+                  ],
+                ),
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    Expanded(
-                      child: Text(
-                        '已加载 ${_records.length} 条，导入前可再挑选',
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
+                    if (_importing) ...[
+                      LinearProgressIndicator(
+                        value: _importProgress?.total != null &&
+                                _importProgress!.total! > 0
+                            ? (_importProgress!.processed /
+                                    _importProgress!.total!)
+                                .clamp(0, 1)
+                            : null,
                       ),
-                    ),
-                    FilledButton.icon(
-                      onPressed: _loading ? null : _openPreview,
-                      icon: const Icon(Icons.library_add_outlined, size: 18),
-                      label: const Text('去挑选并导入'),
+                      const SizedBox(height: 6),
+                      Text(
+                        _importProgress?.current?.isNotEmpty == true
+                            ? '正在导入：${_importProgress!.current}'
+                            : '正在导入并下载全文…',
+                        style: theme.textTheme.labelSmall,
+                      ),
+                      const SizedBox(height: 6),
+                    ],
+                    Row(
+                      children: [
+                        TextButton(
+                          onPressed: (_loading || _importing)
+                              ? null
+                              : _toggleAllSelected,
+                          child: Text(
+                              _selected.length == _records.length && _records.isNotEmpty
+                                  ? '取消全选'
+                                  : '全选'),
+                        ),
+                        const SizedBox(width: 2),
+                        Expanded(
+                          child: Text(
+                            [
+                              '已加载 ${_records.length} 条',
+                              if (_hits.isNotEmpty)
+                                '已在库 ${_hits.values.where((h) => h != null).length} 条',
+                            ].join(' · '),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                        FilledButton.icon(
+                          onPressed: (_importing || _selected.isEmpty)
+                              ? null
+                              : _importSelected,
+                          icon: const Icon(Icons.download_outlined, size: 18),
+                          label: Text('导入选中（${_selected.length}）'),
+                        ),
+                      ],
                     ),
                   ],
                 ),
@@ -516,6 +669,10 @@ class _OnlineSearchPageState extends ConsumerState<OnlineSearchPage> {
         return _SearchResultTile(
           record: record,
           expanded: _expanded.contains(index),
+          selected: _selected.contains(index),
+          inLibrary: _hits[index] != null,
+          enabled: !_importing && !_loading,
+          onToggle: () => _toggleSelected(index),
           onToggleAbstract: () => setState(() {
             if (!_expanded.add(index)) _expanded.remove(index);
           }),
@@ -548,7 +705,7 @@ class _OnlineSearchPageState extends ConsumerState<OnlineSearchPage> {
       padding: const EdgeInsets.symmetric(vertical: 8),
       child: Center(
         child: OutlinedButton(
-          onPressed: _loadMore,
+          onPressed: _importing ? null : _loadMore,
           child: const Text('加载更多'),
         ),
       ),
@@ -560,11 +717,19 @@ class _SearchResultTile extends StatelessWidget {
   const _SearchResultTile({
     required this.record,
     required this.expanded,
+    required this.selected,
+    required this.inLibrary,
+    required this.enabled,
+    required this.onToggle,
     required this.onToggleAbstract,
   });
 
   final ImportRecord record;
   final bool expanded;
+  final bool selected;
+  final bool inLibrary;
+  final bool enabled;
+  final VoidCallback onToggle;
   final VoidCallback onToggleAbstract;
 
   @override
@@ -584,84 +749,108 @@ class _SearchResultTile extends StatelessWidget {
 
     return Card(
       margin: EdgeInsets.zero,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              record.title?.trim().isNotEmpty ?? false
-                  ? record.title!
-                  : record.sourceKey,
-              maxLines: 3,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                height: 1.35,
-                fontWeight: FontWeight.w500,
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: enabled ? onToggle : null,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(4, 10, 12, 8),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Checkbox(
+                value: selected,
+                onChanged: enabled ? (_) => onToggle() : null,
+                visualDensity: VisualDensity.compact,
               ),
-            ),
-            if (meta.isNotEmpty) ...[
-              const SizedBox(height: 3),
-              Text(
-                meta,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.labelSmall
-                    ?.copyWith(color: scheme.onSurfaceVariant),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      record.title?.trim().isNotEmpty ?? false
+                          ? record.title!
+                          : record.sourceKey,
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        height: 1.35,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    if (meta.isNotEmpty) ...[
+                      const SizedBox(height: 3),
+                      Text(
+                        meta,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelSmall
+                            ?.copyWith(color: scheme.onSurfaceVariant),
+                      ),
+                    ],
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: [
+                        if (inLibrary)
+                          _Badge(
+                            text: '已在库',
+                            bg: scheme.tertiaryContainer,
+                            fg: scheme.onTertiaryContainer,
+                          ),
+                        if (record.citationCount != null)
+                          _Badge(
+                            text: '被引 ${record.citationCount}',
+                            bg: scheme.secondaryContainer,
+                            fg: scheme.onSecondaryContainer,
+                          ),
+                        _Badge(
+                          text: record.pdfUrl == null ? '仅元数据' : '有全文',
+                          bg: record.pdfUrl == null
+                              ? scheme.surfaceContainerHighest
+                              : scheme.primaryContainer,
+                          fg: record.pdfUrl == null
+                              ? scheme.onSurfaceVariant
+                              : scheme.onPrimaryContainer,
+                        ),
+                        _Badge(
+                          text: record.sourceType == 'openalex'
+                              ? 'OpenAlex'
+                              : 'arXiv',
+                          bg: scheme.surfaceContainerHighest,
+                          fg: scheme.onSurfaceVariant,
+                        ),
+                      ],
+                    ),
+                    if (abstractText.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        abstractText,
+                        maxLines: expanded ? null : 2,
+                        overflow: expanded ? null : TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                          height: 1.45,
+                        ),
+                      ),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton(
+                          onPressed: onToggleAbstract,
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            minimumSize: const Size(0, 30),
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                          ),
+                          child: Text(expanded ? '收起摘要' : '展开摘要'),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
               ),
             ],
-            const SizedBox(height: 6),
-            Wrap(
-              spacing: 6,
-              runSpacing: 4,
-              children: [
-                if (record.citationCount != null)
-                  _Badge(
-                    text: '被引 ${record.citationCount}',
-                    bg: scheme.secondaryContainer,
-                    fg: scheme.onSecondaryContainer,
-                  ),
-                _Badge(
-                  text: record.pdfUrl == null ? '仅元数据' : '有全文',
-                  bg: record.pdfUrl == null
-                      ? scheme.surfaceContainerHighest
-                      : scheme.primaryContainer,
-                  fg: record.pdfUrl == null
-                      ? scheme.onSurfaceVariant
-                      : scheme.onPrimaryContainer,
-                ),
-                _Badge(
-                  text: record.sourceType == 'openalex' ? 'OpenAlex' : 'arXiv',
-                  bg: scheme.surfaceContainerHighest,
-                  fg: scheme.onSurfaceVariant,
-                ),
-              ],
-            ),
-            if (abstractText.isNotEmpty) ...[
-              const SizedBox(height: 6),
-              Text(
-                abstractText,
-                maxLines: expanded ? null : 2,
-                overflow: expanded ? null : TextOverflow.ellipsis,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                  height: 1.45,
-                ),
-              ),
-              Align(
-                alignment: Alignment.centerRight,
-                child: TextButton(
-                  onPressed: onToggleAbstract,
-                  style: TextButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    minimumSize: const Size(0, 30),
-                    padding: const EdgeInsets.symmetric(horizontal: 6),
-                  ),
-                  child: Text(expanded ? '收起摘要' : '展开摘要'),
-                ),
-              ),
-            ],
-          ],
+          ),
         ),
       ),
     );

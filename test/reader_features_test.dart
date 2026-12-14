@@ -74,7 +74,7 @@ void main() {
       expect(record.zoomPercent, 220);
     });
 
-    test('铺满正文模式只存模式，不存百分比', () async {
+    test('旧版 column 姿态仍可落库（兼容历史数据）', () async {
       await db.saveReadingProgress(attId, 3, zoomMode: 'column');
       final record = await db.loadReadingProgress(attId);
       expect(record!.zoomMode, 'column');

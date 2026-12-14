@@ -113,7 +113,9 @@ class ReferenceService {
     if (cleanDoi != null && cleanDoi.isNotEmpty) {
       try {
         final works = await _openAlex.worksByDois([cleanDoi]);
-        if (works.isNotEmpty) return normalizeOpenAlexRecord(works.first);
+        if (works.isNotEmpty && works.first.hasMetadata) {
+          return normalizeOpenAlexRecord(works.first);
+        }
       } catch (_) {}
       DoiAdapter? adapter;
       try {
@@ -132,7 +134,7 @@ class ReferenceService {
     if (cleanArxiv != null && cleanArxiv.isNotEmpty) {
       try {
         final works = await _openAlex.worksByDois(['10.48550/arxiv.$cleanArxiv']);
-        if (works.isNotEmpty) {
+        if (works.isNotEmpty && works.first.hasMetadata) {
           return normalizeOpenAlexRecord(works.first, arxivId: cleanArxiv);
         }
       } catch (_) {}
@@ -226,6 +228,12 @@ class ReferenceService {
       }
       return true;
     }).toList();
+
+    // 既没解析出标题、又没有 DOI/arXiv 能再解析一次的候选（如 OpenAlex
+    // 只有 work id 的脏记录）无法导入，直接剔除，避免列表出现一串 work id。
+    merged = merged
+        .where((c) => c.resolved || c.doi != null || c.arxivId != null)
+        .toList();
 
     // 4) 补全只有标识的候选（OpenAlex 批量按 DOI 查；arXiv 用合成 DOI）。
     final unresolved = merged

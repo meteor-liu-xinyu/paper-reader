@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -56,9 +57,47 @@ class _PaperReaderAppState extends ConsumerState<PaperReaderApp> {
       seedColor: const Color(0xFF3E6B89),
       brightness: brightness,
     );
+    // 中文字体回退：Flutter 默认 Roboto 没有 CJK 字形，直接落到系统兜底时，
+    // Windows 上可能选中楷体/宋体一类非 UI 字体（按钮文字发斜、发细）。
+    // 显式指定各平台常用的无衬线中文字体，保证中英文观感一致。
+    String? fontFamily;
+    var fontFallback = const <String>[];
+    switch (defaultTargetPlatform) {
+      case TargetPlatform.windows:
+        fontFamily = 'Segoe UI';
+        fontFallback = const [
+          'Microsoft YaHei UI',
+          'Microsoft YaHei',
+          'Segoe UI',
+          'SimHei',
+        ];
+        break;
+      case TargetPlatform.android:
+        fontFallback = const [
+          'Noto Sans CJK SC',
+          'Noto Sans SC',
+          'Noto Sans CJK',
+        ];
+        break;
+      case TargetPlatform.iOS:
+      case TargetPlatform.macOS:
+        fontFallback = const ['PingFang SC', 'Hiragino Sans GB', 'Heiti SC'];
+        break;
+      case TargetPlatform.linux:
+        fontFallback = const [
+          'Noto Sans CJK SC',
+          'Noto Sans SC',
+          'WenQuanYi Micro Hei',
+        ];
+        break;
+      case TargetPlatform.fuchsia:
+        break;
+    }
     return ThemeData(
       useMaterial3: true,
       colorScheme: scheme,
+      fontFamily: fontFamily,
+      fontFamilyFallback: fontFallback,
       visualDensity: VisualDensity.standard,
       appBarTheme: AppBarTheme(
         centerTitle: false,

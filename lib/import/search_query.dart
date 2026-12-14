@@ -120,20 +120,6 @@ class ParsedSearchQuery {
 
   bool get hasPositiveTerms =>
       freeTerms.isNotEmpty || titleTerms.isNotEmpty || authorTerms.isNotEmpty;
-
-  /// 给 OpenAlex 的 `search` 参数：短语加引号，词之间用空格（AND 语义）。
-  String get freeText => [for (final t in freeTerms) _quoteIfNeeded(t)].join(' ');
-
-  String get titleText =>
-      [for (final t in titleTerms) _quoteIfNeeded(t)].join(' ');
-
-  String get authorText => authorTerms.join(' ');
-
-  int? get resolvedYearFrom => yearFrom;
-  int? get resolvedYearTo => yearTo;
-
-  String _quoteIfNeeded(String term) =>
-      term.contains(' ') ? '"$term"' : term;
 }
 
 /// 解析用户输入的检索式。语法容错：不认识的写法原样当自由词。

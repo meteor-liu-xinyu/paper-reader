@@ -1,70 +1,16 @@
-import 'package:dio/dio.dart';
 import 'package:xml/xml.dart';
 
 import '../core/text_util.dart';
-import 'http_client.dart';
 import 'import_record.dart';
-import 'rate_limiter.dart';
 import 'search_query.dart';
 import 'source_adapter.dart';
 
-/// arXiv 适配器：支持"按标识取数"和"按检索式发现"两种用法。
+/// arXiv Atom `<entry>` 解析与检索式构造。
 ///
-/// 硬约束：官方要求每 3 秒最多一次请求且单连接；返回 Atom XML。
-class ArxivAdapter extends SourceAdapter {
-  ArxivAdapter(
-    this.query, {
-    this.maxResults = 25,
-    SourceHttpClient? client,
-  }) : _client = client ??
-            SourceHttpClient(
-              baseUrl: 'https://export.arxiv.org',
-              policy: RateLimitPolicy.arxiv,
-            );
+/// 在线检索（[ArxivSearchSource]）、按 ID 补全与 DOI 导入共用这一套映射；
+/// 具体 HTTP 请求由各调用方负责（各自遵守 arXiv 3 秒/次、单连接的限流）。
 
-  final String query;
-  final int maxResults;
-  final SourceHttpClient _client;
-
-  @override
-  String get sourceType => 'arxiv';
-
-  @override
-  RateLimitPolicy get rateLimit => RateLimitPolicy.arxiv;
-
-  @override
-  Stream<ImportRecord> fetch() async* {
-    final q = query.trim();
-    if (q.isEmpty) return;
-
-    final response = await _client.get(
-      '/api/query',
-      query: {
-        'search_query': 'all:$q',
-        'start': 0,
-        'max_results': maxResults,
-        'sortBy': 'relevance',
-      },
-      responseType: ResponseType.plain,
-    );
-
-    final body = response.data;
-    if (body is! String || body.isEmpty) {
-      throw SourceHttpException('arXiv 返回内容为空');
-    }
-
-    final document = XmlDocument.parse(body);
-    for (final entry in document.findAllElements('entry')) {
-      final record = parseArxivEntry(entry);
-      if (record != null) yield record;
-    }
-  }
-
-  @override
-  Future<void> dispose() async => _client.close();
-}
-
-/// Atom `<entry>` → 管道记录。拆成公开函数，在线检索与导入共用同一套解析。
+/// Atom `<entry>` → 管道记录。
 ImportRecord? parseArxivEntry(XmlElement entry) {
   final rawId = _childText(entry, 'id');
   if (rawId == null) return null;

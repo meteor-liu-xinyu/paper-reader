@@ -9,7 +9,8 @@ import 'search_query.dart';
 
 /// arXiv 在线检索：支持分页、排序与完整检索式（ti:/au:/年份/排除）。
 ///
-/// 与 [ArxivAdapter] 共用同一套 Atom 解析；这里负责"一页一页取"。
+/// 与 arxiv_adapter.dart 的 Atom 解析函数共用同一套映射；这里负责
+/// "一页一页取"与按 arXiv ID 批量补全。
 class ArxivSearchSource {
   ArxivSearchSource({SourceHttpClient? client})
       : _client = client ??
