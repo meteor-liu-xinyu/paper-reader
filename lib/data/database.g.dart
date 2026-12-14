@@ -5709,8 +5709,7 @@ class $GroupMembersTable extends GroupMembers
     false,
     type: DriftSqlType.string,
     requiredDuringInsert: true,
-    $customConstraints:
-        'NOT NULL CHECK (role IN (\'owner\',\'editor\',\'reader\'))',
+    $customConstraints: 'NOT NULL CHECK (role IN (\'owner\',\'editor\'))',
   );
   static const VerificationMeta _joinedAtMeta = const VerificationMeta(
     'joinedAt',

@@ -288,7 +288,7 @@ class ItemDetailPage extends ConsumerWidget {
   String _formatDate(DateTime d) =>
       '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
-  /// 共享到小组：只列我有写权限（owner/editor）的组。
+  /// 共享到小组：只列我有效成员的小组（owner/editor 协作权限相同）。
   Future<void> _shareToGroup(BuildContext context, WidgetRef ref,
       ItemDetail detail, List<GroupSummary> myGroups) async {
     final writable = myGroups
@@ -296,7 +296,7 @@ class ItemDetailPage extends ConsumerWidget {
         .toList();
     if (writable.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('没有可写的小组（需组主或编辑身份）')));
+          content: Text('还没有加入任何小组，先去「小组」页加入或创建')));
       return;
     }
     final shared =
@@ -332,7 +332,7 @@ class ItemDetailPage extends ConsumerWidget {
     ref.read(dbRevisionProvider.notifier).bump();
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(ok ? '已共享到「${picked.name}」' : '共享失败（没有写权限）')));
+          content: Text(ok ? '已共享到「${picked.name}」' : '共享失败（需为组内有效成员）')));
     }
   }
 

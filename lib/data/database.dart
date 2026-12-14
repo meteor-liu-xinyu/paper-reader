@@ -79,7 +79,7 @@ const List<String> kCollabStatements = [
 /// （既非真也非假），WHEN 不成立 —— 那样"先建私人标注、再改 group_id 挂到组里"
 /// 就绕过了权限校验。`IS NOT` 是 NULL 安全的，NULL → 某组 会正确触发。
 const List<String> kAnnotationTriggerStatements = [
-  // 权限兜底：非 owner/editor 不能写组内标注；私人标注（group_id IS NULL）放行。
+  // 权限兜底：只有有效的组内成员（owner/editor）能写组内标注；私人标注（group_id IS NULL）放行。
   'CREATE TRIGGER IF NOT EXISTS trg_annotation_require_writer '
       'BEFORE INSERT ON annotations WHEN NEW.group_id IS NOT NULL BEGIN '
       'SELECT CASE WHEN NOT EXISTS ('
@@ -129,8 +129,7 @@ const List<String> kAnnotationTriggerNames = [
 
 /// 组内讨论的 DDL：索引 + 成员资格兜底。
 ///
-/// 讨论与论文无关，因此门槛不是 owner/editor 而是**任意有效成员**——
-/// 被标成 reader 的人也能发言，他只是不能写标注。
+/// 讨论与论文无关，门槛是**任意有效成员**（owner/editor 均可）。
 const List<String> kGroupPostStatements = [
   'CREATE INDEX IF NOT EXISTS idx_group_posts_group_created '
       'ON group_posts (group_id, created_at) WHERE deleted_at IS NULL',
@@ -227,6 +226,7 @@ final Map<int, Future<void> Function(Migrator m, AppDatabase db)> migrationSteps
   4: _migrateV4ToV5,
   5: _migrateV5ToV6,
   6: _migrateV6ToV7,
+  7: _migrateV7ToV8,
 };
 
 @DriftDatabase(tables: [
@@ -259,7 +259,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 7;
+  int get schemaVersion => 8;
 
   /// 本机用户：单机阶段固定 id = 1，协作接入后由会话决定当前用户。
   ///
@@ -625,6 +625,16 @@ Future<void> _migrateV6ToV7(Migrator m, AppDatabase db) async {
   if (!hasBookmarks) {
     await m.createTable(db.bookmarks);
   }
+}
+
+/// v7 → v8：取消只读角色（reader），所有组员统一为可协作的 editor。
+///
+/// 只做数据归一：老库的 `group_members` CHECK 仍允许 `'reader'`，但应用层
+/// 不再写入这个值；新装库的 CHECK 已收紧为 `('owner','editor')`。不重建表，
+/// 避免动带外键的成员表带来迁移风险。
+Future<void> _migrateV7ToV8(Migrator m, AppDatabase db) async {
+  await db.customStatement(
+      "UPDATE group_members SET role = 'editor' WHERE role = 'reader'");
 }
 
 class DatabaseSelfCheck {  const DatabaseSelfCheck({

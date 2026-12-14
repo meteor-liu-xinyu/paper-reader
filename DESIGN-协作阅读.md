@@ -35,7 +35,7 @@
 **P0（协作成立的最小集）**
 
 - 用户身份与本机当前用户
-- 小组、成员、角色（owner / editor / reader）
+- 小组、成员、角色（owner / editor；v8 起取消 reader，协作能力两者相同）
 - 论文共享到小组（`group_items`）
 - 标注：页 + PDF 坐标矩形 + 引文 + 评论 + 颜色 + 作者
 - 按用户维度的阅读进度（`reading_progress` 改主键）
@@ -90,7 +90,7 @@
 |---|---|---|
 | `users` | 用户身份 | `name_norm` UNIQUE；软删 `deleted_at` |
 | `reading_groups` | 协作小组 | `invite_code` UNIQUE；`owner_id` FK；软删 `archived_at` |
-| `group_members` | 用户—小组 M:N（带角色属性） | PK(`group_id`,`user_id`)；`role` CHECK 三态；`revoked_at` 撤销 |
+| `group_members` | 用户—小组 M:N（带角色属性） | PK(`group_id`,`user_id`)；`role` CHECK 两态（v8 取消 reader）；`revoked_at` 撤销 |
 | `group_items` | 论文—小组 M:N | PK(`group_id`,`item_id`)；`shared_by` FK |
 | `annotations` | 标注（核心） | 唯一锚点索引；`page`/`color`/`quote` CHECK；`version` 乐观锁；`client_uuid` UNIQUE |
 | `annotation_comments` | 批注回复 | FK 级联；`body` CHECK；软删 |
@@ -124,7 +124,7 @@ CREATE TABLE users (
 CREATE TABLE group_members (
   group_id   INTEGER NOT NULL REFERENCES reading_groups(id) ON DELETE CASCADE,
   user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  role       TEXT    NOT NULL CHECK (role IN ('owner','editor','reader')),
+  role       TEXT    NOT NULL CHECK (role IN ('owner','editor')),  -- v8 起取消 reader
   joined_at  INTEGER NOT NULL,
   revoked_at INTEGER,
   PRIMARY KEY (group_id, user_id)
@@ -178,7 +178,8 @@ CREATE TABLE reading_progress_v2 (
 应用层会校验权限，但数据库不能只靠应用自觉。以下两条触发器把"谁能写"和"写哪篇"钉在库里：
 
 ```sql
--- 非 owner/editor 不能写组内标注；私人标注（group_id IS NULL）放行
+-- 非成员不能写组内标注；私人标注（group_id IS NULL）放行
+-- （v8 前写的是 role IN ('owner','editor')，取消 reader 后与"有效成员"等价）
 CREATE TRIGGER trg_annotation_require_writer
 BEFORE INSERT ON annotations
 WHEN NEW.group_id IS NOT NULL
@@ -229,23 +230,25 @@ END;
 
 ### 3.6 权限矩阵
 
-| 动作 | owner | editor | reader |
-|---|---|---|---|
-| 查看组内标注 | ✓ | ✓ | ✓ |
-| 创建/编辑/删除自己的组内标注 | ✓ | ✓ | ✗ |
-| 创建私人标注（`group_id IS NULL`） | ✓ | ✓ | ✓ |
-| 回复批注 | ✓ | ✓ | ✗ |
-| 参与组内讨论（`group_posts`） | ✓ | ✓ | ✓ |
-| 共享/取消共享论文 | ✓ | ✓ | ✗ |
-| 邀请/移除成员、改角色 | ✓ | ✗ | ✗ |
-| 删除他人标注（管理） | ✓ | ✗ | ✗ |
-| 归档小组（解散） | ✓ | ✗ | ✗ |
-| 退出小组 | ✗（须先转让或解散） | ✓ | ✓ |
+> v8 起取消只读角色：小组里只有 owner 与 editor（界面显示「组主 / 成员」），
+> 两者在协作行为上完全一致；差别只在小组管理动作。旧库的 reader 行在迁移时归一为 editor。
 
-"reader 只能看"是刻意的：读论文的人不需要写权限，避免演示时权限模型失去区分度。
+| 动作 | owner | editor（成员） |
+|---|---|---|
+| 查看组内标注 | ✓ | ✓ |
+| 创建/编辑/删除自己的组内标注 | ✓ | ✓ |
+| 创建私人标注（`group_id IS NULL`） | ✓ | ✓ |
+| 回复批注 | ✓ | ✓ |
+| 参与组内讨论（`group_posts`） | ✓ | ✓ |
+| 共享/取消共享论文 | ✓ | ✓ |
+| 邀请/移除成员、改角色 | ✓ | ✗ |
+| 删除他人标注（管理） | ✓ | ✗ |
+| 归档小组（解散） | ✓ | ✗ |
+| 退出小组 | ✗（须先转让或解散） | ✓ |
 
-讨论是唯一对 reader 开放的写入口——它不碰论文、不产生标注，只是说话。
-因此触发器 `trg_group_post_require_member` 只校验"有效成员"，不校验角色。
+所有加入小组的成员都默认为 editor（本地邀请码加入与局域网扫码加入一致），
+不需要"先提权再协作"。讨论触发器 `trg_group_post_require_member`
+只校验"有效成员"，与角色无关。
 
 ---
 
@@ -510,7 +513,7 @@ SQLite 把 `sqlite_sequence` 按 `max(seq, rowid)` 收敛，刚加入时 `items`
 
 测试覆盖（`flutter test` 65 全绿）：
 
-- `annotation_test.dart`：创建/读回矩形完整性；锚点去重（含空白归一）；软删除后同锚点重建 + tombstone 保留；乐观锁冲突不覆盖；page/color CHECK；回复计数进线程视图；editor 可写 / reader 触发器拒绝 / 未共享论文拒绝 / UPDATE 改 group_id 拒绝；组内标注成员可见；双人进度互不干扰；笔记按作者隔离。
+- `annotation_test.dart`：创建/读回矩形完整性；锚点去重（含空白归一）；软删除后同锚点重建 + tombstone 保留；乐观锁冲突不覆盖；page/color CHECK；回复计数进线程视图；成员可写 / 非成员与被移出成员被拒 / 未共享论文拒绝 / UPDATE 改 group_id 拒绝；组内标注成员可见；双人进度互不干扰；笔记按作者隔离。
 - `migration_test.dart`：手工 v1 夹具（`NativeDatabase.memory(setup:)`，`user_version=1`）→ 打开触发升级；断言 user_version=2、进度归用户 1、笔记保留、视图重建且旧数据可见、新表/索引/触发器就位、可直接写标注、`foreign_key_check` 干净。
 - `database_test.dart`：结构清单扩到 18 表 + 权限触发器 + `ux_annotation_anchor`；播种用户断言。
 
@@ -529,22 +532,23 @@ SQLite 把 `sqlite_sequence` 按 `max(seq, rowid)` 收敛，刚加入时 `items`
 
 **小组页**（`groups_page.dart`，底部导航第 3 位）：
 - 列表 / 创建 / 邀请码加入（6 位，32 字符无歧义字母表，`Random.secure()`，冲突重摇）。
-- 详情三页签：论文（共享/移出，editor+ 可操作）、成员（角色矩阵：owner 升降级、转让、移出；唯一 owner 不可降级，tombstone 保留历史归属）、活动（组时间线）。
+- 详情三页签：论文（共享/移出，成员均可操作）、成员（角色矩阵：owner 转让/降级、移出；唯一 owner 不可降级，tombstone 保留历史归属）、活动（组时间线）。
 - 条目详情页：AppBar"共享到小组"+ "共读者进度"卡（同组成员的 last_page 聚合）。
 
 **阅读器协作化**：
 - 进度、笔记、标注可见性全部走当前身份。
-- 选区工具条新增"共享范围"菜单（仅当该论文已共享到我有写权限的组时出现）：私人 / 组名二选一；组内标注由数据库触发器二次把关（应用层下拉只是快捷方式，不是安全边界）。
+- 选区工具条新增"共享范围"菜单（仅当该论文已共享到我是有效成员的组时出现）：私人 / 组名二选一；组内标注由数据库触发器二次把关（应用层下拉只是快捷方式，不是安全边界）。
 
 **权限实现分层**（答辩口径）：
 
 | 层 | 机制 | 覆盖 |
 |---|---|---|
-| 数据库 | 4 个 RAISE(ABORT) 触发器 | 组内标注写入、以及"锚点归属变化"时的改属，必须有成员角色 + 论文已共享 |
-| 应用数据层 | `shareItemToGroup`/`setMemberRole`/`revokeMember` 内查角色 | 共享、角色、移人 |
-| 界面 | 下拉只列可写组、按钮按角色显隐 | 体验 |
+| 数据库 | 4 个 RAISE(ABORT) 触发器 | 组内标注写入、以及"锚点归属变化"时的改属，必须是有效成员 + 论文已共享 |
 
-**测试**：`flutter test` 84 全绿。新增 `collab_test.dart` 9 条：身份规范化去重、建组即 owner、邀请码加入幂等/错码、角色矩阵（reader 拒、owner 可、唯一 owner 保底、tombstone 移出）、共享后组内标注可写 + reader 触发器拒 + 成员可见、可写组列表驱动、活动流四类事件齐全、非组员不可见。
+| 应用数据层 | `shareItemToGroup`/`setMemberRole`/`revokeMember` 内查成员资格/角色 | 共享（成员即可）；角色与移人（仅 owner） |
+| 界面 | 下拉只列可共享组、管理按钮按 owner 显隐 | 体验 |
+
+**测试**：`flutter test` 全绿。协作相关：`collab_test.dart` 覆盖身份规范化去重、建组即 owner、邀请码加入即 editor 且幂等/错码、管理权限矩阵（普通成员不能改角色/移人，owner 可，唯一 owner 保底，tombstone 移出）、成员可共享与写组内标注 + 非成员被拒、可写组列表随成员资格变化、活动流四类事件齐全、非组员不可见；`group_collab_test.dart` 覆盖成员共享/讨论/进度端到端同步与伪造他人署名/组结构被拒。
 
 **已完成**：局域网小组协作（§7）；双实例并发可验证；README/DESIGN 已改为"本地优先 + 局域网协作"口径。
 **待办**：删除传播、跨网段、前台服务常驻。

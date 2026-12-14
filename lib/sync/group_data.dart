@@ -297,19 +297,17 @@ Future<Map<String, List<Map<String, Object?>>>> dumpMineData(
 /// 单行失败只跳过该行，不中断整批：一条约束冲突不该让整轮协作白跑。
 ///
 /// [actorRole] 是提交者在组里的角色（由主机鉴权时查出）。归属校验之外还要
-/// 过角色校验：`reader` 只允许写"自己的行"（身份、进度、讨论、回复），
-/// 共享内容（论文、附件、标注、活动、组结构）一律拒绝。传 null 表示
-/// "主机应用自己的快照"或调用方不掌握角色，保持历史行为——**只有主机应用
-/// 成员提交时才有必要传角色**，成员应用主机快照走的是非校验路径。
+/// 成员提交的行只允许写"自己的行"与合法的共享内容：身份、进度、讨论、
+/// 共享论文、自己的标注与回复、自己的活动。组结构与成员关系由主机决定；
+/// 冒用他人署名或共享不属于自己的东西一律拒绝。角色不参与写入判定——
+/// owner 与 editor 的协作能力完全相同，只有小组管理动作由主机侧限制。
 Future<GroupApplyResult> applyGroupData(
   AppDatabase db,
   Map<String, dynamic> payload, {
   required int groupId,
   int? actorId,
-  String? actorRole,
 }) async {
   final verifying = actorId != null;
-  final readOnlyActor = actorRole == 'reader';
 
   final allowedItems = <int>{};
   final allowedAnnotations = <int>{};
@@ -338,10 +336,6 @@ Future<GroupApplyResult> applyGroupData(
       for (final raw in payload['annotations'] as List) {
         if (raw is! Map) continue;
         if (raw['group_id'] != groupId || raw['user_id'] != actorId) continue;
-        // reader 的标注行会被下面的角色校验拒掉，不能让它们顺手把
-        // "可回复范围"扩到本组之外（回复本身仍有外键兜底，但少一条
-        // 通往别人的标注的路径总归更好）。
-        if (readOnlyActor) continue;
         final id = raw['id'];
         if (id is int) allowedAnnotations.add(id);
       }
@@ -372,25 +366,6 @@ Future<GroupApplyResult> applyGroupData(
 
   bool allowRow(String table, Map<String, Object?> row) {
     if (!verifying) return true;
-    // reader 只读（共享内容）。例外只有四类"自己的行"：身份、进度、
-    // 讨论、回复——讨论区对读者开放是产品语义（见 postGroupMessage）。
-    // 其余表落回 false，不必逐个列举：漏写一项就是越权写入。
-    if (readOnlyActor) {
-      switch (table) {
-        case 'users':
-          return row['id'] == actorId;
-        case 'reading_progress':
-          return row['user_id'] == actorId &&
-              allowedAttachments.contains(row['attachment_id']);
-        case 'group_posts':
-          return row['group_id'] == groupId && row['user_id'] == actorId;
-        case 'annotation_comments':
-          return row['user_id'] == actorId &&
-              allowedAnnotations.contains(row['annotation_id']);
-        default:
-          return false;
-      }
-    }
     switch (table) {
       case 'users':
         return row['id'] == actorId;
@@ -458,6 +433,10 @@ Future<GroupApplyResult> applyGroupData(
       for (final entry in raw.entries) {
         final key = entry.key.toString();
         if (columns.contains(key)) row[key] = entry.value;
+      }
+      // 兼容旧客户端：v8 起没有 reader 角色，旧快照里的 reader 一律按成员处理。
+      if (table == 'group_members' && row['role'] == 'reader') {
+        row['role'] = 'editor';
       }
       if (row.isEmpty || !pk.every(row.containsKey)) {
         skipped++;

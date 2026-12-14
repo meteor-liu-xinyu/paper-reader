@@ -1,6 +1,7 @@
 import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:paper_reader/data/collab_mutations.dart';
 import 'package:paper_reader/data/database.dart';
 import 'package:paper_reader/data/library_queries.dart';
 import 'package:paper_reader/data/local_identity.dart';
@@ -162,7 +163,7 @@ void main() {
       expect(await db.watchAnnotations(attId).first, hasLength(1));
     });
 
-    test('组内标注：owner/editor 可代删，reader 不可', () async {
+    test('组内标注：成员可代删，非成员不可', () async {
       final groupId = await seedGroup(role: 'editor');
       final itemId = (await db.findAttachmentById(attId))!.itemId!;
       await db.into(db.groupItems).insert(GroupItemsCompanion.insert(
@@ -170,8 +171,6 @@ void main() {
       final other = await db
           .into(db.users)
           .insert(UsersCompanion.insert(displayName: 'E', nameNorm: 'e'));
-      await db.into(db.groupMembers).insert(GroupMembersCompanion.insert(
-          groupId: groupId, userId: other, role: 'reader'));
 
       final id = await db.createAnnotation(
           attachmentId: attId,
@@ -182,13 +181,16 @@ void main() {
           ],
           groupId: groupId);
 
-      // reader 代删被拒（虽然能看见）。
-      expect(
-        () => db.deleteAnnotation(id, actorId: other),
+      // 非成员看不到组内标注，也不能代删。
+      expect(await db.watchAnnotations(attId, userId: other).first, isEmpty);
+      await expectLater(
+        db.deleteAnnotation(id, actorId: other),
         throwsA(isA<AnnotationPermissionException>()),
       );
-      // 我（editor 兼组主）可清理违规标注。
-      await db.deleteAnnotation(id);
+      // 另一个成员（editor）同样可代为清理。
+      await db.into(db.groupMembers).insert(GroupMembersCompanion.insert(
+          groupId: groupId, userId: other, role: 'editor'));
+      await db.deleteAnnotation(id, actorId: other);
       expect(await db.watchAnnotations(attId).first, isEmpty);
     });
 
@@ -244,35 +246,63 @@ void main() {
   });
 
   group('小组权限（触发器兜底）', () {
-    test('editor 可写组内标注，reader 被拒绝', () async {
-      final groupId = await seedGroup(role: 'editor');
+    test('成员可写组内标注；非成员与被移出成员被拒绝', () async {
+      final groupId = await db.createGroup('精读组');
       final itemId = (await db.findAttachmentById(attId))!.itemId!;
-      await db.into(db.groupItems).insert(GroupItemsCompanion.insert(
-          groupId: groupId, itemId: itemId, sharedBy: kLocalUserId));
+      await db.shareItemToGroup(groupId, itemId);
 
       final rects = [
         [0.0, 1.0, 2.0, 3.0]
       ];
+      // 组主可写。
       await db.createAnnotation(
           attachmentId: attId,
           page: 1,
-          quote: 'shared',
+          quote: 'owner note',
           rects: rects,
           groupId: groupId);
 
-      // 第二个用户：普通成员不可写。
+      // 非成员不可写。
       final other = await db.into(db.users)
           .insert(UsersCompanion.insert(displayName: 'B', nameNorm: 'b'));
-      final otherGroup = await seedGroupFor(db, groupId, other, 'reader');
       expect(
         () => db.createAnnotation(
             attachmentId: attId,
             page: 1,
-            quote: 'x',
-            rects: [
-              [9.0, 9.0, 9.0, 9.0]
-            ],
-            groupId: otherGroup,
+            quote: 'not a member',
+            rects: rects,
+            groupId: groupId,
+            userId: other),
+        throwsA(isA<Exception>()),
+      );
+
+      // 加入后（editor）即可写，并能看到彼此的组内标注。
+      final code = (await (db.select(db.readingGroups)
+              ..where((t) => t.id.equals(groupId)))
+          .getSingle())
+          .inviteCode;
+      await db.joinGroupByCode(code, userId: other);
+      await db.createAnnotation(
+          attachmentId: attId,
+          page: 1,
+          quote: 'member note',
+          rects: [
+            [9.0, 9.0, 9.0, 9.0]
+          ],
+          groupId: groupId,
+          userId: other);
+      final visible = await db.watchAnnotations(attId, userId: other).first;
+      expect(visible.map((a) => a.quote), containsAll(['owner note', 'member note']));
+
+      // 被移出后不能再写组内标注。
+      expect(await db.revokeMember(groupId, other, kLocalUserId), isTrue);
+      expect(
+        () => db.createAnnotation(
+            attachmentId: attId,
+            page: 2,
+            quote: 'after revoke',
+            rects: rects,
+            groupId: groupId,
             userId: other),
         throwsA(isA<Exception>()),
       );

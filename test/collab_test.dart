@@ -54,7 +54,7 @@ void main() {
       expect(groups.single.inviteCode.length, 6);
     });
 
-    test('凭邀请码加入为 reader；重复加入幂等；错码返回 null', () async {
+    test('凭邀请码加入即为可协作成员（editor）；重复加入幂等；错码返回 null', () async {
       final gid = await db.createGroup('精读组');
       final group = await (db.select(db.readingGroups)
             ..where((t) => t.id.equals(gid)))
@@ -62,6 +62,9 @@ void main() {
       final me2 = await db.createUser('王五');
       final joined = await db.joinGroupByCode(group.inviteCode, userId: me2.id);
       expect(joined, gid);
+      final member = (await db.watchGroupMembers(gid).first)
+          .firstWhere((m) => m.userId == me2.id);
+      expect(member.role, 'editor', reason: '没有只读角色，加入即可参与协作');
       // 第二次不报错、不重复记录
       await db.joinGroupByCode(group.inviteCode, userId: me2.id);
       expect(await db.watchGroupMembers(gid).first, hasLength(2));
@@ -143,7 +146,7 @@ void main() {
           userId: editor.id);
       final other = await db.createUser('路人');
 
-      // editor 视角（未提升前是 reader）：操作被拒。
+      // 普通成员（editor）可以协作，但不能做管理操作。
       expect(await db.setMemberRole(gid, other.id, 'editor', editor.id), isFalse);
       expect(await db.revokeMember(gid, other.id, editor.id), isFalse);
 
@@ -159,7 +162,10 @@ void main() {
       expect(after.any((m) => m.userId == editor.id), isFalse);
 
       // 唯一 owner 不能被自己降级。
-      expect(await db.setMemberRole(gid, kLocalUserId, 'reader', kLocalUserId), isFalse);
+      expect(await db.setMemberRole(gid, kLocalUserId, 'editor', kLocalUserId), isFalse);
+      // 已取消的只读角色不再被接受。
+      expect(() => db.setMemberRole(gid, editor.id, 'reader', kLocalUserId),
+          throwsArgumentError);
     });
 
     test('组主解散：列表消失、邀请码失效、非组主不可解散', () async {
@@ -212,35 +218,43 @@ void main() {
   });
 
   group('共享与标注联动', () {
-    test('editor 可共享；reader 不能；共享后组内标注可写', () async {
+    test('成员即可共享与写组内标注；非成员被拒且看不到组标注', () async {
       final gid = await db.createGroup('精读组');
-      final reader = await db.createUser('只读人');
+      final member = await db.createUser('组员');
+      final outsider = await db.createUser('路人');
       final code = (await (db.select(db.readingGroups)
               ..where((t) => t.id.equals(gid)))
           .getSingle())
           .inviteCode;
-      await db.joinGroupByCode(code, userId: reader.id);
+      await db.joinGroupByCode(code, userId: member.id);
 
-      expect(await db.shareItemToGroup(gid, itemId, userId: reader.id), isFalse);
-      expect(await db.shareItemToGroup(gid, itemId), isTrue);
+      // 成员（editor）即可共享；非成员不行。
+      expect(await db.shareItemToGroup(gid, itemId, userId: outsider.id), isFalse);
+      expect(await db.shareItemToGroup(gid, itemId, userId: member.id), isTrue);
       // 幂等重复共享。
-      expect(await db.shareItemToGroup(gid, itemId), isTrue);
+      expect(await db.shareItemToGroup(gid, itemId, userId: member.id), isTrue);
 
       final items = await db.watchGroupItems(gid).first;
       expect(items.single.id, itemId);
 
-      // owner/editor 现在可以建组内标注。
-      final id = await db.createAnnotation(
+      final rects = [
+        [1.0, 2.0, 3.0, 4.0]
+      ];
+      // 成员可写组内标注；非成员直接写同组标注被触发器拒绝。
+      final memberAnn = await db.createAnnotation(
           attachmentId: attId,
           page: 2,
           quote: 'shared anchor',
-          rects: [
-            [1.0, 2.0, 3.0, 4.0]
-          ],
+          rects: rects,
+          groupId: gid,
+          userId: member.id);
+      expect(memberAnn, greaterThan(0));
+      await db.createAnnotation(
+          attachmentId: attId,
+          page: 3,
+          quote: 'owner anchor',
+          rects: rects,
           groupId: gid);
-      expect(id, greaterThan(0));
-
-      // reader 直接写组内标注被触发器拒绝。
       expect(
           () => db.createAnnotation(
               attachmentId: attId,
@@ -250,30 +264,42 @@ void main() {
                 [5.0, 6.0, 7.0, 8.0]
               ],
               groupId: gid,
-              userId: reader.id),
+              userId: outsider.id),
           throwsA(isA<Exception>()));
 
-      // 但 reader 能看到别人的组内标注。
-      final visible = await db.watchAnnotations(attId, userId: reader.id).first;
-      expect(visible.map((a) => a.quote), contains('shared anchor'));
+      // 组员能看到彼此的组内标注；非成员看不到。
+      final visible = await db.watchAnnotations(attId, userId: member.id).first;
+      expect(visible.map((a) => a.quote),
+          containsAll(['shared anchor', 'owner anchor']));
+      final outsiderVisible =
+          await db.watchAnnotations(attId, userId: outsider.id).first;
+      expect(outsiderVisible.map((a) => a.quote), isNot(contains('shared anchor')));
     });
 
-    test('可写组列表驱动阅读器共享范围菜单', () async {
+    test('可写组列表 = 我有效成员的小组；非成员/被移出后不再出现', () async {
       final gid = await db.createGroup('A组');
       await db.shareItemToGroup(gid, itemId);
       var writable = await db.loadWritableGroupsForAttachment(attId);
       expect(writable.map((g) => g.id), [gid]);
 
-      final gid2 = await db.createGroup('B组');
-      await db.into(db.groupItems).insert(GroupItemsCompanion.insert(
-          groupId: gid2, itemId: itemId, sharedBy: kLocalUserId));
-      // 直接改成员行：我在 B 组降为 reader（绕过应用层的 owner 保底规则）。
-      await db.customStatement(
-          'UPDATE group_members SET role = \'reader\' '
-          'WHERE group_id = ? AND user_id = ?',
-          [gid2, kLocalUserId]);
+      // 另一个组 B：论文共享过来了，但我不是成员 → 不出现在可写组里。
+      final otherOwner = await db.createUser('B组主');
+      final gid2 = await db.createGroup('B组', userId: otherOwner.id);
+      await db.shareItemToGroup(gid2, itemId, userId: otherOwner.id);
       writable = await db.loadWritableGroupsForAttachment(attId);
-      expect(writable.map((g) => g.id), [gid], reason: 'reader 身份的组不出现');
+      expect(writable.map((g) => g.id), [gid]);
+
+      // 加入 B 后即可写；被移出后再次消失。
+      final code2 = (await (db.select(db.readingGroups)
+              ..where((t) => t.id.equals(gid2)))
+          .getSingle())
+          .inviteCode;
+      await db.joinGroupByCode(code2);
+      writable = await db.loadWritableGroupsForAttachment(attId);
+      expect(writable.map((g) => g.id), containsAll([gid, gid2]));
+      expect(await db.revokeMember(gid2, kLocalUserId, otherOwner.id), isTrue);
+      writable = await db.loadWritableGroupsForAttachment(attId);
+      expect(writable.map((g) => g.id), [gid]);
     });
 
     test('解散后共享关系不再出现在条目的组列表里', () async {

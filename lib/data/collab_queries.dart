@@ -156,7 +156,7 @@ extension CollabQueries on AppDatabase {
     return row?.role;
   }
 
-  /// 该附件所属论文已共享到、且我有写权限（owner/editor）的组。
+  /// 该附件所属论文已共享到、且我是有效成员的组（成员即可协作，无只读角色）。
   /// 阅读器"共享范围"菜单的数据源；空列表 = 只能存私人标注。
   Future<List<({int id, String name})>> loadWritableGroupsForAttachment(
       int attachmentId,
@@ -166,7 +166,7 @@ extension CollabQueries on AppDatabase {
       'JOIN group_items gi ON gi.item_id = att.item_id '
       'JOIN reading_groups g ON g.id = gi.group_id AND g.archived_at IS NULL '
       'JOIN group_members gm ON gm.group_id = g.id AND gm.user_id = ? '
-      '  AND gm.revoked_at IS NULL AND gm.role IN (\'owner\',\'editor\') '
+      '  AND gm.revoked_at IS NULL '
       'WHERE att.id = ? AND att.deleted_at IS NULL',
       variables: [Variable<int>(userId), Variable<int>(attachmentId)],
       readsFrom: {attachments, groupItems, readingGroups, groupMembers},

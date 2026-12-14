@@ -12,9 +12,10 @@ import 'local_identity.dart';
 /// 协作写入层：用户、小组、成员、共享与活动流。
 ///
 /// 角色规则在这一层收敛（数据库触发器负责标注侧兜底）：
-/// - owner  可改成员角色、移出成员、归档小组；
-/// - editor 可共享论文进出组、写组内标注；
-/// - reader 只读。
+/// - owner  可改成员角色、移出成员、归档小组（小组管理权限）；
+/// - editor 协作角色，与 owner 在共享论文、写组内标注、讨论、进度上报等
+///   协作行为上完全一致；
+/// - 没有只读角色：加入小组即可参与协作。
 extension CollabMutations on AppDatabase {
   static const _codeAlphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   static final _rng = Random.secure();
@@ -87,8 +88,9 @@ extension CollabMutations on AppDatabase {
             ..where((t) => t.groupId.equals(group.id) & t.userId.equals(userId)))
           .getSingleOrNull();
       if (existing == null) {
+        // 加入即可协作：没有只读角色，新成员统一为 editor。
         await into(groupMembers).insert(GroupMembersCompanion.insert(
-            groupId: group.id, userId: userId, role: 'reader'));
+            groupId: group.id, userId: userId, role: 'editor'));
         joined = true;
       } else if (existing.revokedAt != null) {
         // 墓碑即"不允许再进入"。不写 revokedAt = NULL，也不记活动：
@@ -108,15 +110,18 @@ extension CollabMutations on AppDatabase {
     return joined ? group.id : null;
   }
 
-  /// owner 调整成员角色；把别人设为 owner 即"转让组主"。
+  /// owner 调整成员角色；只有 owner / editor 两种角色。
+  ///
+  /// - 把别人设为 owner 即"转让组主"：原组主降为 editor，`reading_groups.owner_id` 同步。
+  /// - 把（历史多 owner 场景下的）另一个 owner 降为 editor：若 `owner_id` 指向被降级者，
+  ///   同步改回操作者，避免"成员表说 editor、组表说 owner"的分裂状态。
+  /// - 组内永远至少一个 owner：把唯一 owner 降级会被拒绝。
   ///
   /// `reading_groups.owner_id` 是"组主是谁"的物证（我的组列表、移出保护都以它为准），
-  /// 所以转让必须同时改这一列，并把原组主降为 editor。只改成员表 role 会留下
-  /// "成员表说 A 是 owner、组表说 B 是 owner"的分裂状态：原组主既不能被移出，
-  /// 也没有降级入口。
+  /// 所以任何涉及 owner 归属的变化都必须同时改这一列。
   Future<bool> setMemberRole(
       int groupId, int targetUserId, String role, int actorId) async {
-    if (!const {'owner', 'editor', 'reader'}.contains(role)) {
+    if (!const {'owner', 'editor'}.contains(role)) {
       throw ArgumentError.value(role, 'role', '非法角色');
     }
     return transaction(() async {
@@ -148,6 +153,8 @@ extension CollabMutations on AppDatabase {
           .write(GroupMembersCompanion(role: Value(role)));
 
       final transferring = role == 'owner' && targetUserId != actorId;
+      final demotingOtherOwner =
+          role == 'editor' && target.role == 'owner' && targetUserId != actorId;
       if (transferring) {
         await (update(groupMembers)
               ..where((t) =>
@@ -155,6 +162,14 @@ extension CollabMutations on AppDatabase {
             .write(GroupMembersCompanion(role: const Value('editor')));
         await (update(readingGroups)..where((t) => t.id.equals(groupId)))
             .write(ReadingGroupsCompanion(ownerId: Value(targetUserId)));
+      } else if (demotingOtherOwner) {
+        final group =
+            await (select(readingGroups)..where((t) => t.id.equals(groupId)))
+                .getSingleOrNull();
+        if (group?.ownerId == targetUserId) {
+          await (update(readingGroups)..where((t) => t.id.equals(groupId)))
+              .write(ReadingGroupsCompanion(ownerId: Value(actorId)));
+        }
       }
 
       final targetUser =
@@ -166,7 +181,7 @@ extension CollabMutations on AppDatabase {
           actorId: actorId,
           summary: transferring
               ? '把组主转让给了「${targetUser?.displayName ?? targetUserId}」'
-              : '将成员权限调整为 $role');
+              : '将成员「${targetUser?.displayName ?? targetUserId}」设为${role == 'owner' ? '组主' : '成员'}');
       return true;
     });
   }
@@ -261,12 +276,12 @@ extension CollabMutations on AppDatabase {
     });
   }
 
-  /// 共享论文到小组（editor 及以上）。重复共享幂等。
+  /// 共享论文到小组（任意有效成员；owner 与 editor 协作权限相同）。重复共享幂等。
   Future<bool> shareItemToGroup(int groupId, int itemId,
       {int userId = kLocalUserId}) async {
     return transaction(() async {
       final role = await _activeRole(groupId, userId);
-      if (role != 'owner' && role != 'editor') return false;
+      if (role == null) return false;
       await into(groupItems).insert(
         GroupItemsCompanion.insert(groupId: groupId, itemId: itemId, sharedBy: userId),
         onConflict: DoNothing(),
@@ -289,7 +304,7 @@ extension CollabMutations on AppDatabase {
       {int userId = kLocalUserId}) async {
     return transaction(() async {
       final role = await _activeRole(groupId, userId);
-      if (role != 'owner' && role != 'editor') return false;
+      if (role == null) return false;
       await (delete(groupItems)
             ..where((t) => t.groupId.equals(groupId) & t.itemId.equals(itemId)))
           .go();

@@ -452,8 +452,8 @@ void main() {
     });
   });
 
-  group('角色越权', () {
-    test('reader 提交的共享内容在应用层就被拒（不依赖数据库触发器）', () async {
+  group('成员越权', () {
+    test('成员不能伪造他人共享、组结构或他人署名', () async {
       final seed = await seedHost();
       final (_, base) = await startHost();
       final client = GroupPeer(db: peer, store: storePeer);
@@ -462,11 +462,20 @@ void main() {
       final result = await applyGroupData(
         host,
         {
+          // 试图把自己提升为 owner。
+          'group_members': [
+            {
+              'group_id': seed.groupId,
+              'user_id': join.userId,
+              'role': 'owner',
+            }
+          ],
+          // 冒用组主名义共享。
           'group_items': [
             {
               'group_id': seed.groupId,
               'item_id': 9000001,
-              'shared_by': join.userId,
+              'shared_by': 1,
             }
           ],
           'items': [
@@ -485,9 +494,9 @@ void main() {
           'annotations': [
             {
               'id': 9000001,
-              'client_uuid': 'forged-reader-ann',
+              'client_uuid': 'forged-ann',
               'attachment_id': seed.attachmentId,
-              'user_id': join.userId,
+              'user_id': 1, // 冒充主机本人
               'group_id': seed.groupId,
               'page': 1,
               'quote': '越权标注',
@@ -498,11 +507,13 @@ void main() {
         },
         groupId: seed.groupId,
         actorId: join.userId,
-        actorRole: 'reader',
       );
 
-      expect(result.applied, 0, reason: 'reader 不能写任何共享内容');
-      expect(result.skipped, greaterThanOrEqualTo(4));
+      expect(result.applied, 0, reason: '组结构、他人共享与他人署名都不可伪造');
+      expect(result.skipped, greaterThanOrEqualTo(5));
+      final member = (await host.select(host.groupMembers).get())
+          .firstWhere((m) => m.userId == join.userId);
+      expect(member.role, 'editor', reason: '成员不能把自己提升为组主');
       expect(await host.select(host.groupItems).get(), hasLength(1),
           reason: '组里仍只有组主共享的那一篇');
       expect((await host.select(host.items).get()).map((i) => i.id),
@@ -511,18 +522,13 @@ void main() {
           isNot(contains('越权标注')));
     });
 
-    test('reader 的端到端往返：共享被拒、讨论照常', () async {
+    test('成员的端到端往返：共享论文、讨论与进度都会同步', () async {
       final seed = await seedHost();
       final (_, base) = await startHost();
       final client = GroupPeer(db: peer, store: storePeer);
       final join = await client.join(base, code: seed.code, displayName: '同学');
 
-      // 主机把成员降为 reader。成员端此刻仍以为自己是 editor（快照在
-      // 降级之前），所以本地共享会成功——越权拦截必须发生在主机应用侧。
-      expect(await host.setMemberRole(seed.groupId, join.userId, 'reader', 1),
-          isTrue);
-
-      final second = await peer.insertItem(title: '越权共享的论文');
+      final second = await peer.insertItem(title: '成员共享的论文');
       await peer.insertAttachment(
         relPath: 'pdf/ee/ee.pdf',
         sha256: 'ee',
@@ -531,40 +537,41 @@ void main() {
         pageCount: 2,
         itemId: second,
       );
+      final pdf = File('${rootPeer.path}/pdf/ee/ee.pdf');
+      pdf.createSync(recursive: true);
+      pdf.writeAsBytesSync('%PDF-1.7'.codeUnits);
       expect(
           await peer.shareItemToGroup(seed.groupId, second,
               userId: join.userId),
           isTrue,
-          reason: '本地校验只看本机副本；真正的边界在主机应用侧');
+          reason: '成员（editor）与组主协作权限相同：可共享论文');
 
+      await peer.postGroupMessage(seed.groupId, '成员也能发言',
+          userId: join.userId);
+      await peer.saveReadingProgress(seed.attachmentId, 7, userId: join.userId);
       await client.roundTrip(linkOf(base, seed.groupId, seed.code));
 
       expect(
           (await host.select(host.groupItems).get()).any((g) => g.itemId == second),
-          isFalse,
-          reason: 'reader 不能共享论文');
-      expect((await host.select(host.items).get()).any((i) => i.title == '越权共享的论文'),
-          isFalse,
-          reason: '被共享的条目也不能跟着落库');
+          isTrue,
+          reason: '成员共享的论文要进组');
+      expect(
+          (await host.select(host.items).get()).any((i) => i.title == '成员共享的论文'),
+          isTrue);
       expect(
           (await host.select(host.attachments).get())
               .any((a) => a.relPath == 'pdf/ee/ee.pdf'),
-          isFalse);
-
-      // 讨论区对 reader 开放：角色校验不能连发言一起挡掉。
-      await peer.postGroupMessage(seed.groupId, 'reader 也能发言',
-          userId: join.userId);
-      // 阅读进度同样属于"自己的行"，reader 必须能上报。
-      await peer.saveReadingProgress(seed.attachmentId, 7, userId: join.userId);
-      await client.roundTrip(linkOf(base, seed.groupId, seed.code));
+          isTrue);
+      expect(await File('${rootHost.path}/pdf/ee/ee.pdf').exists(), isTrue,
+          reason: '成员共享的 PDF 文件也要上传到主机');
       final posts = await host.select(host.groupPosts).get();
-      expect(posts.map((p) => p.body), contains('reader 也能发言'));
+      expect(posts.map((p) => p.body), contains('成员也能发言'));
       final progress = await host.select(host.readingProgress).get();
       expect(
           progress.any((p) =>
               p.attachmentId == seed.attachmentId && p.userId == join.userId),
           isTrue,
-          reason: 'reader 的阅读进度要能同步，越权过滤不能误伤自己的行');
+          reason: '成员的阅读进度要能同步');
     });
   });
 

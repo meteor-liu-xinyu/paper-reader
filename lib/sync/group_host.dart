@@ -334,9 +334,7 @@ class GroupHost {
     // GroupPeer 里 actorId 为空的调用，不经过这里。
     final result = tables is Map<String, dynamic>
         ? await applyGroupData(db, tables,
-            groupId: peer.groupId,
-            actorId: peer.userId,
-            actorRole: peer.role)
+            groupId: peer.groupId, actorId: peer.userId)
         : GroupApplyResult.empty();
 
     _json(response, HttpStatus.ok, {
@@ -485,11 +483,11 @@ class GroupHost {
 
   // ---------------------------------------------------------------- 鉴权
 
-  /// 鉴权：邀请码 + 设备标识 -> 活跃成员与角色。
+  /// 鉴权：邀请码 + 设备标识 -> 活跃成员。
   ///
   /// `client_uuid` **只从主机本地 `users` 表读取**，不依赖任何快照内容；
   /// [dumpGroupData] 也因此不下发这一列（下发了就等于把别人的设备凭据
-  /// 交给任一成员）。角色一并查出，供 [applyGroupData] 做越权过滤。
+  /// 交给任一成员）。
   Future<_Peer?> _authenticate(HttpRequest request) async {
     final code = request.headers.value('x-collab-code');
     final uuid = request.headers.value('x-collab-device');
@@ -515,7 +513,7 @@ class GroupHost {
         .getSingleOrNull();
     if (member == null) return null;
 
-    return _Peer(groupId: group.id, userId: user.id, role: member.role);
+    return _Peer(groupId: group.id, userId: user.id);
   }
 
   void _deny(HttpResponse response) => _json(
@@ -603,11 +601,8 @@ class _RequestError implements Exception {
 }
 
 class _Peer {
-  const _Peer({required this.groupId, required this.userId, required this.role});
+  const _Peer({required this.groupId, required this.userId});
 
   final int groupId;
   final int userId;
-
-  /// 成员在组里的角色。reader 的提交在应用层只放行"自己的行"。
-  final String role;
 }

@@ -208,13 +208,16 @@ class ReadingGroups extends Table {
 }
 
 /// 用户—小组 M:N，关联表带角色属性，不是纯连接表。
+///
+/// 只有 owner / editor 两种角色：协作能力（共享论文、写组内标注、讨论、
+/// 进度）两者完全相同；差别只在小组管理（改角色、移出成员、解散小组）。
 class GroupMembers extends Table {
   IntColumn get groupId =>
       integer().references(ReadingGroups, #id, onDelete: KeyAction.cascade)();
   IntColumn get userId =>
       integer().references(Users, #id, onDelete: KeyAction.cascade)();
-  TextColumn get role => text()
-      .customConstraint("NOT NULL CHECK (role IN ('owner','editor','reader'))")();
+  TextColumn get role =>
+      text().customConstraint("NOT NULL CHECK (role IN ('owner','editor'))")();
   DateTimeColumn get joinedAt => dateTime().clientDefault(DateTime.now)();
   DateTimeColumn get revokedAt => dateTime().nullable()();
 

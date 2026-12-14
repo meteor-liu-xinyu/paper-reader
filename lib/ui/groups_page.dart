@@ -89,8 +89,7 @@ class GroupsPage extends ConsumerWidget {
 
   static String _roleLabel(String role) => switch (role) {
         'owner' => '组主',
-        'editor' => '编辑',
-        'reader' => '只读',
+        'editor' => '成员',
         _ => '未加入',
       };
 
@@ -400,7 +399,8 @@ class _GroupDetailPageState extends ConsumerState<GroupDetailPage> {
                 children: [
                   _GroupItemsTab(
                       groupId: widget.groupId,
-                      canShare: group.myRole != 'reader'),
+                      canShare: group.myRole == 'owner' ||
+                          group.myRole == 'editor'),
                   _DiscussionTab(
                       groupId: widget.groupId,
                       myUserId: ref.watch(currentUserIdProvider)),
@@ -978,19 +978,19 @@ class _MembersTab extends ConsumerWidget {
                                 ? switch (v) {
                                     'remove' => '已移出 ${m.displayName}',
                                     'owner' => '已把组主转让给 ${m.displayName}',
-                                    'editor' => '${m.displayName} 已设为编辑',
-                                    _ => '${m.displayName} 已设为只读',
+                                    'editor' => '${m.displayName} 已设为成员',
+                                    _ => '操作完成',
                                   }
                                 : '操作被拒绝（仅组主可操作，且组内须保留一个组主）'),
                           ));
                         }
                       },
                       itemBuilder: (_) => [
-                        const PopupMenuItem(
-                            value: 'editor', child: Text('设为编辑')),
-                        if (m.role != 'owner') ...[
+                        // 两种角色协作权限相同：菜单只保留管理动作。
+                        if (m.role != 'editor')
                           const PopupMenuItem(
-                              value: 'reader', child: Text('设为只读')),
+                              value: 'editor', child: Text('设为成员')),
+                        if (m.role != 'owner') ...[
                           const PopupMenuItem(
                               value: 'owner', child: Text('转让组主')),
                           const PopupMenuItem(

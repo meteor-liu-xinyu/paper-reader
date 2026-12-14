@@ -103,13 +103,13 @@
 | `import_runs` | 导入批次审计 | 四态计数 |
 | `users` | 本机身份（v2） | `name_norm` UNIQUE、`avatar_color` 按用户派生标注色 |
 | `reading_groups` | 共读小组（v2） | `invite_code` UNIQUE、`owner_id` FK RESTRICT |
-| `group_members` | 用户—小组 M:N + 角色（v2） | PK(`group_id`,`user_id`)、role CHECK 三态、`revoked_at` tombstone |
+| `group_members` | 用户—小组 M:N + 角色（v2；v8 起仅 owner/editor） | PK(`group_id`,`user_id`)、role CHECK 两态、`revoked_at` tombstone |
 | `group_items` | 论文—小组 M:N（v2） | PK(`group_id`,`item_id`)；标注可见性的依据 |
 | `annotations` | 标注（v2） | 锚点部分唯一索引（COALESCE group_id）、page/color/quote/json CHECK、`version` 乐观锁、`client_uuid` 幂等、软删 |
 | `annotation_comments` | 标注回复（v2） | `annotation_id` FK CASCADE、body 长度 CHECK |
 | `activities` | 活动流（v3） | 追加写；三写者索引（组/条目/用户时间线）；`payload_json` json_valid |
 
-组内标注写入由 4 个 `RAISE(ABORT)` 触发器在数据库层把关（角色 + 共享双重校验，INSERT/UPDATE 同构），详见 [`DESIGN-协作阅读.md`](DESIGN-协作阅读.md) §4。
+组内标注写入由 4 个 `RAISE(ABORT)` 触发器在数据库层把关（成员资格 + 共享双重校验，INSERT/UPDATE 同构），详见 [`DESIGN-协作阅读.md`](DESIGN-协作阅读.md) §4。
 
 ### 3.2 两个关键建模决策
 
