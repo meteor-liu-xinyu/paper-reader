@@ -450,6 +450,28 @@ void main() {
       expect(activitiesAfter.length, activitiesBefore.length,
           reason: '被拒的报到不记活动');
     });
+
+    test('旧快照中的 reader 角色在接收端归一为 editor', () async {
+      final user = await peer.into(peer.users).insert(UsersCompanion.insert(
+          displayName: '旧成员', nameNorm: '旧成员'));
+      final groupId = await peer.into(peer.readingGroups).insert(
+          ReadingGroupsCompanion.insert(
+              name: '旧组', inviteCode: 'OLD-1', ownerId: user));
+      final result = await applyGroupData(peer, {
+        'group_members': [
+          {
+            'group_id': groupId,
+            'user_id': user,
+            'role': 'reader',
+            'joined_at': DateTime.now().millisecondsSinceEpoch ~/ 1000,
+          },
+        ],
+      }, groupId: groupId);
+      expect(result.applied, 1);
+      final member = (await peer.select(peer.groupMembers).get()).single;
+      expect(member.role, 'editor',
+          reason: 'v8 起没有只读角色，旧客户端快照按成员处理');
+    });
   });
 
   group('成员越权', () {
