@@ -36,6 +36,7 @@ class ImportRecord {
     String? pdfUrl,
     Map<String, String>? pdfHeaders,
     String? pdfName,
+    List<String>? collectionNames,
   }) =>
       ImportRecord(
         sourceType: sourceType,
@@ -49,7 +50,7 @@ class ImportRecord {
         itemType: itemType,
         authors: authors,
         tags: tags,
-        collectionNames: collectionNames,
+        collectionNames: collectionNames ?? this.collectionNames,
         sourceVersion: sourceVersion,
         citationCount: citationCount,
         attachment: attachment ?? this.attachment,

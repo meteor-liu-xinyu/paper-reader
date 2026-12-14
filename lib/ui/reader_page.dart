@@ -13,6 +13,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import '../core/annotation_export.dart';
 import '../core/citation.dart';
 import '../core/margin_rail_layout.dart';
+import '../import/reference_scan.dart';
 import '../data/collab_queries.dart';
 import '../data/database.dart';
 import '../data/library_queries.dart';
@@ -21,6 +22,8 @@ import '../data/models.dart';
 import '../data/mutations.dart';
 import '../providers.dart';
 import 'reader_attachment_ref.dart';
+import 'reference_link_sheet.dart';
+import 'references_page.dart';
 import 'split_reader_page.dart';
 
 /// 夜间模式的实现方式：对渲染结果整体反色（白底黑字 → 黑底白字）。
@@ -366,6 +369,14 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
   void _openPdfLink(PdfLink link) {
     final url = link.url;
     if (url != null) {
+      // 参考文献里的 DOI / arXiv 链接先走"导入 / 分屏打开"面板；
+      // 解析不出文献标识的外链仍直接交给系统浏览器。
+      final raw = url.toString();
+      final ids = extractReferenceIdentifiers(raw);
+      if (!ids.isEmpty) {
+        unawaited(_showReferenceLinkSheet(ids: ids, url: raw));
+        return;
+      }
       unawaited(_openExternalUri(url));
       return;
     }
@@ -373,6 +384,97 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     if (dest != null) {
       unawaited(_jumpToPage(dest.pageNumber));
     }
+  }
+
+  /// 当前论文作为分屏左栏 / 参考文献页的引用。
+  ReaderAttachmentRef get _selfRef => ReaderAttachmentRef(
+        itemId: widget.itemId,
+        attachmentId: widget.attachmentId,
+        filePath: widget.filePath,
+        title: widget.title,
+        initialPage: _page,
+      );
+
+  /// 从参考文献面板 / 链接弹层里把某篇文献与当前论文并排打开。
+  Future<void> _openReferenceInSplit(ReaderAttachmentRef right) async {
+    _persist();
+    await Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => SplitReaderPage(left: _selfRef, right: right),
+    ));
+    if (!mounted) return;
+    _restoreImmersive();
+    unawaited(_setWakelock(true));
+  }
+
+  /// 从参考文献面板 / 链接弹层里单独打开某篇文献。
+  Future<void> _openReferenceInReader(ReaderAttachmentRef ref) async {
+    _persist();
+    await Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => ReaderPage(
+        itemId: ref.itemId,
+        attachmentId: ref.attachmentId,
+        filePath: ref.filePath,
+        title: ref.title,
+        initialPage: ref.initialPage,
+      ),
+    ));
+    if (!mounted) return;
+    _restoreImmersive();
+    unawaited(_setWakelock(true));
+  }
+
+  /// 打开「本文参考文献」聚合页（OpenAlex + Crossref + PDF 文本）。
+  Future<void> _openReferencesPage() async {
+    _persist();
+    await Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => ReferencesPage(current: _selfRef),
+    ));
+    if (!mounted) return;
+    _restoreImmersive();
+    unawaited(_setWakelock(true));
+  }
+
+  /// 嵌套页面返回后恢复阅读器全屏：单篇走正常系统栏控制，分屏栏直接把
+  /// 系统栏藏回去（分屏页本身不接管系统栏）。
+  void _restoreImmersive() {
+    if (widget.embedded) {
+      unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky,
+          overlays: const []));
+    } else {
+      _applySystemUi(false);
+    }
+  }
+
+  /// 链接 / 选区里的文献标识 → 底部面板（已在库可"在分屏中打开"）。
+  Future<void> _showReferenceLinkSheet({
+    required ReferenceIdentifiers ids,
+    String? url,
+    String rawText = '',
+  }) async {
+    if (!mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => ReferenceLinkSheet(
+        identifiers: ids,
+        url: url,
+        rawText: rawText,
+        onOpenLink: (u) => unawaited(_openExternalUri(Uri.parse(u))),
+        onOpenSplit: _openReferenceInSplit,
+        onOpenReader: _openReferenceInReader,
+      ),
+    );
+  }
+
+  void _importReferenceFromSelection() {
+    final text = _pendingQuote ?? '';
+    final ids = extractReferenceIdentifiers(text);
+    if (ids.isEmpty) return;
+    final raw = text;
+    _clearSelection();
+    unawaited(_showReferenceLinkSheet(ids: ids, rawText: raw));
   }
 
   Future<void> _openExternalUri(Uri uri) async {
@@ -484,6 +586,8 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
 
   /// 选区工具条右侧「更多」菜单：复制、复制引用、在文档中搜索。
   Widget _buildSelectionMenu(ThemeData theme) {
+    final canImportRef =
+        !extractReferenceIdentifiers(_pendingQuote ?? '').isEmpty;
     return PopupMenuButton<String>(
       tooltip: '更多',
       icon: const Icon(Icons.more_horiz, size: 20),
@@ -496,10 +600,12 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
             unawaited(_copyCitation());
           case 'search':
             _searchSelected();
+          case 'importref':
+            _importReferenceFromSelection();
         }
       },
-      itemBuilder: (_) => const [
-        PopupMenuItem(
+      itemBuilder: (_) => [
+        const PopupMenuItem(
           value: 'copy',
           child: ListTile(
             dense: true,
@@ -508,7 +614,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
             title: Text('复制文本'),
           ),
         ),
-        PopupMenuItem(
+        const PopupMenuItem(
           value: 'cite',
           child: ListTile(
             dense: true,
@@ -517,7 +623,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
             title: Text('复制引用（作者/年份/页码）'),
           ),
         ),
-        PopupMenuItem(
+        const PopupMenuItem(
           value: 'search',
           child: ListTile(
             dense: true,
@@ -526,6 +632,16 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
             title: Text('在文档中搜索'),
           ),
         ),
+        if (canImportRef)
+          const PopupMenuItem(
+            value: 'importref',
+            child: ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(Icons.download_outlined, size: 20),
+              title: Text('导入这条参考文献'),
+            ),
+          ),
       ],
     );
   }
@@ -1388,6 +1504,8 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
                     unawaited(_showAnnotationList());
                   case 'bookmarks':
                     unawaited(_showBookmarkList());
+                  case 'references':
+                    unawaited(_openReferencesPage());
                 }
               },
               itemBuilder: (_) => [
@@ -1401,6 +1519,8 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
                   child: Text('标注（${_annotationsByPage.values.fold(0, (n, l) => n + l.length)}）'),
                 ),
                 const PopupMenuItem(value: 'bookmarks', child: Text('书签')),
+                const PopupMenuItem(
+                    value: 'references', child: Text('本文参考文献')),
               ],
             ),
           ],
@@ -1485,6 +1605,15 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.titleSmall,
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(right: 2),
+              child: IconButton(
+                tooltip: '本文参考文献',
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.format_list_bulleted, size: 20),
+                onPressed: _openReferencesPage,
               ),
             ),
             Padding(

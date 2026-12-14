@@ -47,5 +47,35 @@ class ArxivSearchSource {
     return SearchPageResult(records: records, total: total, hasMore: hasMore);
   }
 
+  /// 按 arXiv ID 批量取元数据（参考文献补漏用；`id_list` 一次可传多个）。
+  Future<List<ImportRecord>> fetchByIds(List<String> arxivIds) async {
+    final ids = arxivIds
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    if (ids.isEmpty) return const [];
+    final out = <ImportRecord>[];
+    // id_list 建议单次不超过 20 个；小批次串行，遵守 3 秒限流。
+    for (var i = 0; i < ids.length; i += 20) {
+      final chunk = ids.sublist(i, i + 20 > ids.length ? ids.length : i + 20);
+      final response = await _client.get(
+        '/api/query',
+        query: {
+          'id_list': chunk.join(','),
+          'max_results': chunk.length,
+        },
+        responseType: ResponseType.plain,
+      );
+      final body = response.data;
+      if (body is! String || body.isEmpty) continue;
+      final document = XmlDocument.parse(body);
+      for (final entry in document.findAllElements('entry')) {
+        final record = parseArxivEntry(entry);
+        if (record != null) out.add(record);
+      }
+    }
+    return out;
+  }
+
   void close() => _client.close();
 }

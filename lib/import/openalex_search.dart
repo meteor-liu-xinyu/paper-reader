@@ -49,7 +49,115 @@ class OpenAlexSearchSource {
     return SearchPageResult(records: records, total: total, hasMore: hasMore);
   }
 
+  /// 解析某篇论文的 OpenAlex work id。
+  ///
+  /// DOI 直接查；只有 arXiv ID 时用 OpenAlex 为 arXiv 分配的合成 DOI
+  /// `10.48550/arxiv.<id>`（实测所有 arXiv 论文都能这样查到）。
+  Future<String?> resolveWorkId({String? doi, String? arxivId}) async {
+    final queryDoi = (doi?.trim().isNotEmpty ?? false)
+        ? doi!.trim()
+        : (arxivId != null && arxivId.trim().isNotEmpty
+            ? '10.48550/arxiv.${arxivId.trim()}'
+            : null);
+    if (queryDoi == null) return null;
+    final response = await _client.get('/works', query: {
+      'filter': 'doi:$queryDoi',
+      'select': 'id',
+      'per-page': 1,
+    });
+    final data = response.data;
+    if (data is! Map) return null;
+    final results = data['results'];
+    if (results is! List || results.isEmpty) return null;
+    final first = results.first;
+    if (first is! Map) return null;
+    final raw = first['id']?.toString();
+    return raw?.replaceFirst(RegExp(r'^https?://openalex\.org/'), '');
+  }
+
+  /// 某篇 OpenAlex work 引用的参考文献（OpenAlex work id 列表）。
+  Future<List<String>> referencedWorkIds(String workId) async {
+    final id = workId.replaceFirst(RegExp(r'^https?://openalex\.org/'), '');
+    final response = await _client.get('/works', query: {
+      'filter': 'ids.openalex:$id',
+      'select': 'id,referenced_works',
+      'per-page': 1,
+    });
+    final data = response.data;
+    if (data is! Map) return const [];
+    final results = data['results'];
+    if (results is! List || results.isEmpty) return const [];
+    final first = results.first;
+    if (first is! Map) return const [];
+    final raw = first['referenced_works'];
+    if (raw is! List) return const [];
+    return [
+      for (final item in raw)
+        if (item != null)
+          item.toString().replaceFirst(RegExp(r'^https?://openalex\.org/'), ''),
+    ];
+  }
+
+  /// 批量取 OpenAlex works（每批 50 个 id，服务端 OR 过滤）。
+  Future<List<ImportRecord>> worksByIds(List<String> ids) async {
+    final clean = ids
+        .map((e) => e.replaceFirst(RegExp(r'^https?://openalex\.org/'), '').trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    final out = <ImportRecord>[];
+    for (final chunk in _chunks(clean, 50)) {
+      final response = await _client.get('/works', query: {
+        'filter': 'ids.openalex:${chunk.join('|')}',
+        'per-page': chunk.length,
+        'select': _workSelect,
+      });
+      out.addAll(_recordsFromResponse(response.data));
+    }
+    return out;
+  }
+
+  /// 批量按 DOI 取 OpenAlex works（每批 50 个 DOI，OR 过滤）。
+  Future<List<ImportRecord>> worksByDois(List<String> dois) async {
+    final clean = dois
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    final out = <ImportRecord>[];
+    for (final chunk in _chunks(clean, 50)) {
+      final response = await _client.get('/works', query: {
+        'filter': 'doi:${chunk.join('|')}',
+        'per-page': chunk.length,
+        'select': _workSelect,
+      });
+      out.addAll(_recordsFromResponse(response.data));
+    }
+    return out;
+  }
+
   void close() => _client.close();
+
+  static const _workSelect =
+      'id,doi,title,display_name,publication_year,authorships,primary_location,'
+      'best_oa_location,locations,cited_by_count,abstract_inverted_index,type';
+
+  List<ImportRecord> _recordsFromResponse(dynamic data) {
+    if (data is! Map) return const [];
+    final results = data['results'];
+    if (results is! List) return const [];
+    final out = <ImportRecord>[];
+    for (final raw in results) {
+      if (raw is! Map) continue;
+      final record = openAlexWorkToRecord(raw.cast<String, dynamic>());
+      if (record != null) out.add(record);
+    }
+    return out;
+  }
+
+  Iterable<List<T>> _chunks<T>(List<T> items, int size) sync* {
+    for (var i = 0; i < items.length; i += size) {
+      yield items.sublist(i, i + size > items.length ? items.length : i + size);
+    }
+  }
 }
 
 /// 把检索式/筛选/排序翻译成 OpenAlex 查询参数。拆成纯函数方便单测。

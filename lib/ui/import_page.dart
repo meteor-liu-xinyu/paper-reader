@@ -568,10 +568,19 @@ class _RunTile extends StatelessWidget {
 
   final ImportRun run;
 
+  static String _sourceLabel(String type) => switch (type) {
+        'openalex' => 'OpenAlex',
+        'arxiv' => 'arXiv',
+        'doi' => 'DOI',
+        'pdf' => '本地 PDF',
+        'references' => '参考文献',
+        _ => type,
+      };
+
   @override
   Widget build(BuildContext context) {
     final time = run.startedAt;
-    final title = '${run.sourceType} · ${run.createdCount} 新建 / '
+    final title = '${_sourceLabel(run.sourceType)} · ${run.createdCount} 新建 / '
         '${run.mergedCount} 合并 / ${run.skippedCount} 跳过 / '
         '${run.failedCount} 失败';
     final subtitle = '${time.year}-${time.month.toString().padLeft(2, '0')}-'
