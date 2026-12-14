@@ -92,13 +92,14 @@ http_proxy= https_proxy= HTTP_PROXY= HTTPS_PROXY= flutter test
 ## 目录结构
 
 ```
+assets/fonts/                  随包 UI 字体：Noto Sans SC 子集（Regular/Bold，GB2312+常用符号）+ OFL 许可
 lib/
   core/
     text_util.dart             规范化（DOI / arXiv / 作者 / 标签）与中文 bigram 分词
     annotation_anchor.dart     标注锚点 SHA-256（0.1pt 网格量化）与客户端 UUID
   data/
     tables.dart                21 张表定义（约束写在列上）
-    database.dart              建库、索引、视图、FTS5、触发器（含权限触发器）、PRAGMA、迁移链 v1→v7
+    database.dart              建库、索引、视图、FTS5、触发器（含权限触发器）、PRAGMA、迁移链 v1→v8
     local_identity.dart        本机用户常量与身份色板
     library_queries.dart       只读查询（视图聚合、递归 CTE、筛选构造、标注线程）
     collab_queries.dart        协作查询（小组、成员、共享、活动流、按用户进度）
@@ -213,6 +214,7 @@ tool/app_icon_1024.png       图标母版预览
 - 在线导入的全文只覆盖**开放获取**：arXiv 全覆盖；OpenAlex 优先用 `best_oa_location.pdf_url`，有 arXiv ID 时自动用 arXiv 官方 PDF；DOI 依赖 Unpaywall（需在设置里填邮箱）或 CrossRef 的 TDM 链接；订阅期刊且无 OA 版本时只入库元数据，摘要里会单列"未取到全文"。
 - **在线检索的取舍**：OpenAlex 免 key 时与同网络 IP 共享每日免费额度（约 100 次检索），额度耗尽会提示限流；arXiv 官方要求 3 秒/次，翻页会明显变慢。OpenAlex 没有排除词语法（`-survey` 只在 arXiv 生效），arXiv 没有被引数（选「被引最多」会自动退回相关度）。
 - **参考文献导入的覆盖边界**：引用关系来自 OpenAlex `referenced_works`（最广）、Crossref `reference`（补 DOI）与 PDF 文本里的 DOI/arXiv（补漏）；三者都没有的旧文献（无 DOI、OpenAlex 未收录）无法自动识别。批量页里的"待解析"条目导入时走 DOI/arXiv 兜底，仍解析失败会跳过并提示。点引用链接单篇导入需要 PDF 里的链接本身含 DOI/arXiv（doi.org / arXiv 直链）；出版商落地页链接不含标识时仍只打开浏览器。分屏打开要求窗口宽度 ≥ 620dp、且该文献在库中有 PDF 附件。
+- **界面字体随包携带**：中文使用内置 Noto Sans SC 子集（约 4.8 MB，OFL 许可，见 `assets/fonts/`），保证 Windows / Android 渲染一致，不依赖系统兜底字体；子集覆盖 GB2312 常用字与项目全部界面文案，极生僻字（人名用字等）回退到系统字体。
 - **没有备份/导出/恢复入口**：数据只在应用私有目录，换机、重装或误点「清除全部数据」后无法找回。
   升级数据库前也不会自动备份，这是当前最需要补的一块（计划中）。
 - **双栏对照阅读需要宽屏**：两栏并排要求窗口宽度 ≥ 620dp（平板、桌面、手机横屏）。

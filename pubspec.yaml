@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.15.1+29
+version: 1.15.2+30
 
 environment:
   sdk: ^3.12.2
@@ -77,6 +77,19 @@ flutter:
   # included with your application, so that you can use the icons in
   # the material Icons class.
   uses-material-design: true
+
+  assets:
+    - assets/fonts/OFL.txt
+
+  # 随包携带中文无衬线字体（Noto Sans SC 子集，GB2312 + 常用符号 + Latin），
+  # 不依赖系统兜底字体：避免 Windows / 定制系统字体把中文渲染成楷体、宋体。
+  fonts:
+    - family: PaperSans
+      fonts:
+        - asset: assets/fonts/NotoSansSC-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/NotoSansSC-Bold.ttf
+          weight: 700
 
   # To add assets to your application, add an assets section, like this:
   # assets:
