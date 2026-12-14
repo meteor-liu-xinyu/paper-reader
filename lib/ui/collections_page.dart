@@ -16,7 +16,16 @@ class CollectionsPage extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final tree = ref.watch(collectionTreeProvider);
     return Scaffold(
-      appBar: AppBar(title: const Text('集合')),
+      appBar: AppBar(
+        title: const Text('集合'),
+        actions: [
+          IconButton(
+            tooltip: '批量添加文献到集合',
+            icon: const Icon(Icons.playlist_add),
+            onPressed: () => _pickCollectionForItems(context, ref),
+          ),
+        ],
+      ),
       body: tree.when(
         loading: () => const Center(child: CircularProgressIndicator()),
         error: (e, _) => Center(child: Text('加载失败：$e')),
@@ -31,8 +40,12 @@ class CollectionsPage extends ConsumerWidget {
                   const SizedBox(height: 12),
                   const Text('还没有集合'),
                   const SizedBox(height: 6),
-                  Text('集合可以嵌套，用于按主题归类文献',
-                      style: Theme.of(context).textTheme.bodySmall),
+                  Text(
+                    '集合可以嵌套，用于按主题归类文献。\n新建后点右上角「批量添加」或集合菜单里的「批量添加 / 管理文献…」加入文献；'
+                    '也可以在文献库长按条目或条目详情里加入集合。',
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
                 ],
               ),
             );
@@ -51,6 +64,81 @@ class CollectionsPage extends ConsumerWidget {
         label: const Text('新建集合'),
       ),
     );
+  }
+
+  /// 顶部「批量添加」入口：先选集合（没有集合时直接新建一个），再进入管理页。
+  Future<void> _pickCollectionForItems(
+      BuildContext context, WidgetRef ref) async {
+    final db = ref.read(databaseProvider);
+    final all = await db.allCollections();
+    if (!context.mounted) return;
+    if (all.isEmpty) {
+      final name = await promptForName(context,
+          title: '新建集合并添加文献', confirmLabel: '创建');
+      if (name == null || !context.mounted) return;
+      final id = await db.createCollection(name);
+      ref.read(dbRevisionProvider.notifier).bump();
+      if (!context.mounted) return;
+      await Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) => CollectionItemsPage(
+          collectionId: id,
+          collectionName: name,
+        ),
+      ));
+      if (context.mounted) ref.read(dbRevisionProvider.notifier).bump();
+      return;
+    }
+    final picked = await showModalBottomSheet<int>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text('选择要管理文献的集合',
+                    style: Theme.of(context).textTheme.titleMedium),
+              ),
+            ),
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                  maxHeight: MediaQuery.sizeOf(context).height * 0.55),
+              child: ListView(
+                shrinkWrap: true,
+                children: [
+                  for (final c in all)
+                    ListTile(
+                      leading: const Icon(Icons.folder_outlined),
+                      title: Text(c.name,
+                          maxLines: 1, overflow: TextOverflow.ellipsis),
+                      onTap: () => Navigator.pop(sheetContext, c.id),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (picked == null || !context.mounted) return;
+    var name = '集合';
+    for (final c in all) {
+      if (c.id == picked) {
+        name = c.name;
+        break;
+      }
+    }
+    await Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => CollectionItemsPage(
+        collectionId: picked,
+        collectionName: name,
+      ),
+    ));
+    if (context.mounted) ref.read(dbRevisionProvider.notifier).bump();
   }
 
   Future<void> _create(BuildContext context, WidgetRef ref, int? parentId) async {
