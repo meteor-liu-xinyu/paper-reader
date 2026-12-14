@@ -282,6 +282,7 @@ class ImportPipeline {
         record.sourceKey,
         version: record.sourceVersion,
       );
+      await _applyCollections(item.id, record.collectionNames);
       if (seed != null) await _attach(item.id, seed);
       return ImportOutcome.merged;
     }
@@ -308,10 +309,7 @@ class ImportPipeline {
       tags: record.tags,
     );
 
-    for (final name in record.collectionNames) {
-      final cid = await _ensureCollection(name);
-      await db.addItemToCollection(id, cid);
-    }
+    await _applyCollections(id, record.collectionNames);
 
     await db.addSourceLink(
       id,
@@ -321,6 +319,15 @@ class ImportPipeline {
     );
     if (seed != null) await _attach(id, seed);
     return ImportOutcome.created;
+  }
+
+  /// 把条目加入记录里指定的集合（按根级集合名，不存在则创建）。
+  /// 新建与合并两条路径都要走：重新导入到集合时旧条目也应被归入。
+  Future<void> _applyCollections(int itemId, List<String> names) async {
+    for (final name in names) {
+      final cid = await _ensureCollection(name);
+      await db.addItemToCollection(itemId, cid);
+    }
   }
 
   String _deriveMetadataStatus(ImportRecord record) {

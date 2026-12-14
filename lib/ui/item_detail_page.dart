@@ -11,6 +11,7 @@ import '../data/library_queries.dart';
 import '../data/models.dart';
 import '../data/mutations.dart';
 import '../providers.dart';
+import 'collection_pickers.dart';
 import 'item_edit_page.dart';
 import 'reader_page.dart';
 import 'widgets/item_tile.dart';
@@ -137,25 +138,62 @@ class ItemDetailPage extends ConsumerWidget {
                   ref.read(dbRevisionProvider.notifier).bump();
                 },
               ),
-              if (detail.collections.isNotEmpty) ...[
-                const SizedBox(height: 20),
-                _SectionTitle('所属集合'),
-                const SizedBox(height: 8),
+              const SizedBox(height: 20),
+              Row(
+                children: [
+                  Expanded(child: _SectionTitle('所属集合')),
+                  TextButton.icon(
+                    onPressed: () => _manageCollections(context, ref, detail),
+                    icon: const Icon(Icons.folder_open, size: 18),
+                    label: Text(detail.collections.isEmpty ? '加入集合' : '管理'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              if (detail.collections.isEmpty)
+                Text('还没有加入集合；点击右上角「加入集合」可多选归属。',
+                    style: Theme.of(context)
+                        .textTheme
+                        .bodySmall
+                        ?.copyWith(color: scheme.onSurfaceVariant))
+              else
                 Wrap(
                   spacing: 8,
                   runSpacing: 8,
                   children: detail.collections
-                      .map((c) => Chip(
+                      .map((c) => ActionChip(
                             label: Text(c.name),
                             visualDensity: VisualDensity.compact,
+                            onPressed: () {
+                              ref
+                                  .read(itemQueryProvider.notifier)
+                                  .selectCollection(c.id);
+                              ref.read(homeTabProvider.notifier).select(0);
+                              Navigator.of(context)
+                                  .popUntil((route) => route.isFirst);
+                            },
                           ))
                       .toList(),
                 ),
-              ],
-              if (detail.tags.isNotEmpty) ...[
-                const SizedBox(height: 20),
-                _SectionTitle('标签'),
-                const SizedBox(height: 8),
+              const SizedBox(height: 20),
+              Row(
+                children: [
+                  Expanded(child: _SectionTitle('标签')),
+                  TextButton.icon(
+                    onPressed: () => _addTags(context, ref, item),
+                    icon: const Icon(Icons.add, size: 18),
+                    label: const Text('添加'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              if (detail.tags.isEmpty)
+                Text('暂无标签；导入时 OpenAlex 关键词 / arXiv 分类会自动成为标签，也可手动添加。',
+                    style: Theme.of(context)
+                        .textTheme
+                        .bodySmall
+                        ?.copyWith(color: scheme.onSurfaceVariant))
+              else
                 Wrap(
                   spacing: 8,
                   runSpacing: 8,
@@ -172,7 +210,6 @@ class ItemDetailPage extends ConsumerWidget {
                           ))
                       .toList(),
                 ),
-              ],
               if (item.abstractText != null &&
                   item.abstractText!.trim().isNotEmpty) ...[
                 const SizedBox(height: 24),
@@ -283,6 +320,73 @@ class ItemDetailPage extends ConsumerWidget {
         },
       ),
     );
+  }
+
+  /// 管理该条目的集合归属（多选）。
+  Future<void> _manageCollections(
+      BuildContext context, WidgetRef ref, ItemDetail detail) async {
+    final changed = await showItemCollectionsSheet(
+      context,
+      ref,
+      itemId: detail.item.id,
+      selectedCollectionIds: [for (final c in detail.collections) c.id],
+    );
+    if (changed && context.mounted) {
+      ref.read(dbRevisionProvider.notifier).bump();
+    }
+  }
+
+  /// 手动给条目加标签（逗号分隔，多个一次加；已有标签复用）。
+  Future<void> _addTags(BuildContext context, WidgetRef ref, Item item) async {
+    final controller = TextEditingController();
+    final value = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('添加标签'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          maxLines: 2,
+          decoration: const InputDecoration(
+            hintText: '例如 transformer, NLP',
+            helperText: '多个标签用逗号分隔；已存在的标签会自动复用',
+            helperMaxLines: 2,
+          ),
+          onSubmitted: (v) => Navigator.pop(dialogContext, v),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, controller.text),
+            child: const Text('添加'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    final text = value?.trim() ?? '';
+    if (text.isEmpty || !context.mounted) return;
+    final names = text
+        .split(RegExp(r'[,;，；]'))
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+    if (names.isEmpty) return;
+    try {
+      final db = ref.read(databaseProvider);
+      for (final name in names) {
+        await db.addTagToItem(item.id, name);
+      }
+      ref.read(dbRevisionProvider.notifier).bump();
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('添加标签失败：$e')));
+      }
+    }
   }
 
   String _formatDate(DateTime d) =>

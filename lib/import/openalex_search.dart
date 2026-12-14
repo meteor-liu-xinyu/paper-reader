@@ -138,7 +138,8 @@ class OpenAlexSearchSource {
 
   static const _workSelect =
       'id,doi,title,display_name,publication_year,authorships,primary_location,'
-      'best_oa_location,locations,cited_by_count,abstract_inverted_index,type';
+      'best_oa_location,locations,cited_by_count,abstract_inverted_index,type,'
+      'keywords,topics,primary_topic,concepts';
 
   List<ImportRecord> _recordsFromResponse(dynamic data) {
     if (data is! Map) return const [];
@@ -292,11 +293,62 @@ ImportRecord? openAlexWorkToRecord(Map<String, dynamic> work) {
     year: year,
     itemType: mapItemType(work['type']?.toString()),
     authors: authors,
+    tags: _openAlexTags(work),
     citationCount: _asInt(work['cited_by_count']),
     pdfUrl: resolvedPdfUrl,
     pdfName: title.isEmpty ? null : title,
     metadataStatus: title.isEmpty ? 'partial' : 'complete',
   );
+}
+
+/// OpenAlex 关键词 / 主题 → 标签。
+///
+/// 优先 `keywords`（更具体，如 "attention mechanism"），不足 3 个时用 `topics`，
+/// 再退回 `primary_topic` 与高置信度 `concepts`；最多 4 个、去重、保持顺序。
+/// 这样导入的条目在「标签」页可直接按主题检索，而不是一片空白。
+List<String> _openAlexTags(Map<String, dynamic> work) {
+  final out = <String>[];
+  final seen = <String>{};
+  void add(dynamic raw) {
+    final value = raw?.toString().trim() ?? '';
+    if (value.isEmpty) return;
+    final key = value.toLowerCase();
+    if (seen.add(key)) out.add(value);
+  }
+
+  final keywords = work['keywords'];
+  if (keywords is List) {
+    for (final k in keywords) {
+      if (out.length >= 4) break;
+      if (k is Map) add(k['display_name']);
+    }
+  }
+  if (out.length < 3) {
+    final topics = work['topics'];
+    if (topics is List) {
+      for (final t in topics) {
+        if (out.length >= 3) break;
+        if (t is Map) add(t['display_name']);
+      }
+    }
+  }
+  if (out.isEmpty) {
+    final primary = work['primary_topic'];
+    if (primary is Map) add(primary['display_name']);
+  }
+  if (out.isEmpty) {
+    final concepts = work['concepts'];
+    if (concepts is List) {
+      for (final c in concepts) {
+        if (out.length >= 3) break;
+        if (c is! Map) continue;
+        final score = c['score'];
+        if (score is num && score < 0.4) continue;
+        add(c['display_name']);
+      }
+    }
+  }
+  return out.take(4).toList(growable: false);
 }
 
 /// OpenAlex 摘要用倒排索引表示，按位置还原成正常文本。

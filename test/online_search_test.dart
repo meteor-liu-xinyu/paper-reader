@@ -172,6 +172,63 @@ void main() {
       );
       expect(reconstructOpenAlexAbstract(null), isNull);
     });
+
+    test('关键词 / 主题映射为标签（最多 4 个、去重）', () {
+      final record = openAlexWorkToRecord({
+        'id': 'https://openalex.org/W1',
+        'title': 'Attention Is All You Need',
+        'doi': 'https://doi.org/10.48550/arxiv.1706.03762',
+        'keywords': [
+          {'display_name': 'attention mechanism'},
+          {'display_name': 'machine translation'},
+          {'display_name': 'Transformer Models'},
+          {'display_name': 'transformer models'},
+          {'display_name': 'encoder-decoder architecture'},
+        ],
+        'topics': [
+          {'display_name': 'Natural Language Processing Techniques'},
+        ],
+      });
+      expect(record, isNotNull);
+      expect(record!.tags, [
+        'attention mechanism',
+        'machine translation',
+        'Transformer Models',
+        'encoder-decoder architecture',
+      ]);
+    });
+
+    test('没有 keywords 时退回 topics；再退回 primary_topic / concepts', () {
+      final byTopics = openAlexWorkToRecord({
+        'id': 'https://openalex.org/W2',
+        'title': 'T2',
+        'doi': 'https://doi.org/10.1000/t2',
+        'topics': [
+          {'display_name': 'Topic A'},
+          {'display_name': 'Topic B'},
+        ],
+      });
+      expect(byTopics!.tags, ['Topic A', 'Topic B']);
+
+      final byPrimary = openAlexWorkToRecord({
+        'id': 'https://openalex.org/W3',
+        'title': 'T3',
+        'doi': 'https://doi.org/10.1000/t3',
+        'primary_topic': {'display_name': 'Primary Topic'},
+      });
+      expect(byPrimary!.tags, ['Primary Topic']);
+
+      final byConcepts = openAlexWorkToRecord({
+        'id': 'https://openalex.org/W4',
+        'title': 'T4',
+        'doi': 'https://doi.org/10.1000/t4',
+        'concepts': [
+          {'display_name': 'Weak', 'score': 0.1},
+          {'display_name': 'Strong', 'score': 0.8},
+        ],
+      });
+      expect(byConcepts!.tags, ['Strong']);
+    });
   });
 
   group('arXiv 查询构造', () {

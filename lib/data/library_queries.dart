@@ -181,6 +181,14 @@ extension LibraryQueries on AppDatabase {
   Future<List<Collection>> allCollections() =>
       (select(collections)..orderBy([(t) => OrderingTerm.asc(t.nameNorm)])).get();
 
+  /// 直接挂在该集合下的条目 id（不含子集合）；集合管理页用它做初始勾选。
+  Future<Set<int>> itemIdsInCollection(int collectionId) async {
+    final rows = await (select(itemCollections)
+          ..where((t) => t.collectionId.equals(collectionId)))
+        .get();
+    return rows.map((r) => r.itemId).toSet();
+  }
+
   /// 集合子树 ID（含自身），用于移动集合时的循环检测。
   Future<Set<int>> collectionSubtreeIds(int rootId) async {
     final rows = await customSelect(

@@ -6,6 +6,7 @@ import '../data/library_queries.dart';
 import '../data/models.dart';
 import '../data/mutations.dart';
 import '../providers.dart';
+import 'collection_pickers.dart';
 import 'widgets/prompt_dialog.dart';
 
 class CollectionsPage extends ConsumerWidget {
@@ -130,6 +131,15 @@ class _CollectionTile extends ConsumerWidget {
       onSelected: (value) async {
         final db = ref.read(databaseProvider);
         switch (value) {
+          case 'items':
+            if (context.mounted) {
+              await Navigator.of(context).push(MaterialPageRoute(
+                builder: (_) => CollectionItemsPage(
+                  collectionId: node.id,
+                  collectionName: node.name,
+                ),
+              ));
+            }
           case 'child':
             final name = await promptForName(context,
                 title: '新建子集合');
@@ -147,6 +157,7 @@ class _CollectionTile extends ConsumerWidget {
         ref.read(dbRevisionProvider.notifier).bump();
       },
       itemBuilder: (_) => const [
+        PopupMenuItem(value: 'items', child: Text('批量添加 / 管理文献…')),
         PopupMenuItem(value: 'child', child: Text('新建子集合')),
         PopupMenuItem(value: 'rename', child: Text('重命名')),
         PopupMenuItem(value: 'move', child: Text('移动到…')),

@@ -8,6 +8,7 @@ import '../data/library_queries.dart';
 import '../data/models.dart';
 import '../data/mutations.dart';
 import '../providers.dart';
+import 'collection_pickers.dart';
 import 'import_page.dart';
 import 'item_detail_page.dart';
 import 'reader_page.dart';
@@ -48,6 +49,12 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
       appBar: AppBar(
         title: Text('文献库${items.value == null ? '' : '  ${items.value!.length}'}'),
         actions: [
+          if (query.collectionId != null)
+            IconButton(
+              icon: const Icon(Icons.playlist_add),
+              tooltip: '管理此集合文献（批量加入/移出）',
+              onPressed: () => _openCollectionItems(context, ref),
+            ),
           PopupMenuButton<ItemSort>(
             icon: const Icon(Icons.sort),
             initialValue: query.sort,
@@ -302,6 +309,28 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
     );
   }
 
+  /// 从「集合筛选」状态进入批量管理页：勾选批量加入，取消勾选批量移出。
+  Future<void> _openCollectionItems(BuildContext context, WidgetRef ref) async {
+    final cid = ref.read(itemQueryProvider).collectionId;
+    if (cid == null) return;
+    final all = await ref.read(databaseProvider).allCollections();
+    var name = '集合';
+    for (final c in all) {
+      if (c.id == cid) {
+        name = c.name;
+        break;
+      }
+    }
+    if (!context.mounted) return;
+    await Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => CollectionItemsPage(
+        collectionId: cid,
+        collectionName: name,
+      ),
+    ));
+    if (context.mounted) ref.read(dbRevisionProvider.notifier).bump();
+  }
+
   Future<void> _openActions(BuildContext context, WidgetRef ref, ItemSummary item) async {
     final db = ref.read(databaseProvider);
     await showModalBottomSheet<void>(
@@ -332,6 +361,27 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
                   ref.read(dbRevisionProvider.notifier).bump();
                 },
               ),
+            ListTile(
+              leading: const Icon(Icons.folder_open),
+              title: const Text('加入集合…'),
+              onTap: () async {
+                if (sheetContext.mounted) Navigator.pop(sheetContext);
+                await Future<void>.delayed(const Duration(milliseconds: 180));
+                if (!context.mounted) return;
+                final detail = await db.loadItemDetail(item.id,
+                    userId: ref.read(currentUserIdProvider));
+                if (!context.mounted) return;
+                final changed = await showItemCollectionsSheet(
+                  context,
+                  ref,
+                  itemId: item.id,
+                  selectedCollectionIds: [
+                    for (final c in detail?.collections ?? const []) c.id,
+                  ],
+                );
+                if (changed) ref.read(dbRevisionProvider.notifier).bump();
+              },
+            ),
             ListTile(
               leading: const Icon(Icons.delete_outline),
               title: const Text('移入回收站'),
