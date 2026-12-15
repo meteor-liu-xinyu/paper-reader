@@ -62,11 +62,15 @@ class GroupHost {
 
   /// 本机在局域网里的 IPv4 地址，多网卡时优先选其他设备真能访问到的那块。
   ///
-  /// Windows 上装了 Hyper-V / WSL / Docker 时，会多出 `vEthernet (Default Switch)`
-  /// 这类虚拟网卡，而且在网卡枚举里常常排在 WLAN 前面。若直接取第一个地址，
-  /// 二维码里的主机地址会变成 172.x 的虚拟网段，手机扫码必然连不上。
-  /// 所以这里先给物理网卡（Wi-Fi / 以太网 / 移动数据）更高优先级，
-  /// 虚拟网卡只作为实在没有别的地址时的兜底。
+  /// 两个真实踩过的坑：
+  /// 1. Windows 上装了 Hyper-V / WSL / Docker 时，会多出 `vEthernet (Default Switch)`
+  ///    这类虚拟网卡，而且在网卡枚举里常常排在 WLAN 前面。若直接取第一个地址，
+  ///    二维码里的主机地址会变成 172.x 的虚拟网段，手机扫码必然连不上。
+  /// 2. 两台设备不在同一 Wi-Fi（如校园网开了客户端隔离）时，常用 Tailscale 组网；
+  ///    此时本机有 100.64.0.0/10 的地址，手机只能通过它连过来。
+  ///
+  /// 所以优先级：Tailscale/组网地址 > Wi-Fi > 有线/移动数据 > 其它；
+  /// Hyper-V/WSL/Docker/VMware 等虚拟网卡只作为实在没有别的地址时的兜底。
   static Future<String?> localIpv4() async {
     try {
       final interfaces = await NetworkInterface.list(
@@ -85,8 +89,9 @@ class GroupHost {
 
   /// 从网卡列表里挑一个对外可达的 IPv4；纯函数，便于单测。
   ///
-  /// 规则：跳过链路本地地址；Wi-Fi 优先于有线/移动数据，再优先于其他；
-  /// Hyper-V、WSL、Docker、VMware 等虚拟网卡垫底（仅当没有别的地址时才用）。
+  /// 规则：跳过链路本地地址；Tailscale/组网地址优先（手机跨网也能连），
+  /// 其次 Wi-Fi，再其次有线/移动数据；Hyper-V、WSL、Docker、VMware 等
+  /// 虚拟网卡垫底（仅当没有别的地址时才用）。
   static String? pickLanIpv4(
       List<({String name, List<String> addresses})> interfaces) {
     String? best;
@@ -95,13 +100,31 @@ class GroupHost {
       final score = _interfaceScore(iface.name);
       for (final ip in iface.addresses) {
         if (ip.startsWith('169.254.') || ip == '0.0.0.0') continue;
-        if (score > bestScore) {
+        final total = score + _addressBoost(iface.name, ip);
+        if (total > bestScore) {
           best = ip;
-          bestScore = score;
+          bestScore = total;
         }
       }
     }
     return best;
+  }
+
+  /// Tailscale（100.64.0.0/10）与常见组网网卡优先；其余保持网卡类型排序。
+  static int _addressBoost(String name, String ip) {
+    final n = name.toLowerCase();
+    if (n.contains('tailscale') ||
+        n.contains('zerotier') ||
+        n.contains('wireguard')) {
+      return 10;
+    }
+    final parts = ip.split('.');
+    if (parts.length == 4) {
+      final a = int.tryParse(parts[0]);
+      final b = int.tryParse(parts[1]);
+      if (a == 100 && b != null && b >= 64 && b <= 127) return 10;
+    }
+    return 0;
   }
 
   static int _interfaceScore(String name) {

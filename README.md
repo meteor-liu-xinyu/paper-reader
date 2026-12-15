@@ -26,7 +26,7 @@
 ```bash
 flutter pub get
 dart run build_runner build        # 生成 Drift 代码
-flutter test                       # 223 个用例
+flutter test                       # 225 个用例
 flutter run -d <device>
 ```
 
@@ -125,7 +125,7 @@ lib/
     pipeline.dart              统一管道：取全文 → 解析归并 → 分块事务 → 四态摘要
     rate_limiter.dart          串行节流 + Retry-After + 指数退避
   ui/                        页面与组件（含阅读器标注、小组页、身份/活动卡）
-test/                        数据库、迁移、标注、协作、局域网协作、管道、导入预览、在线检索、参考文献、限流、附件测试（223 例）
+test/                        数据库、迁移、标注、协作、局域网协作、管道、导入预览、在线检索、参考文献、限流、附件测试（225 例）
 tool/seed_pdfium.sh          PDFium 二进制预置
 tool/make_icons.py           应用图标生成（Android mipmap + 自适应图标前景 + iOS 全套）
 tool/app_icon_1024.png       图标母版预览

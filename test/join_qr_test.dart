@@ -105,6 +105,23 @@ void main() {
       ]);
       expect(picked, '192.168.1.23');
     });
+
+    test('Tailscale 地址优先（手机跨网也能连），即使 WLAN 也可用', () {
+      final picked = GroupHost.pickLanIpv4([
+        (name: 'vEthernet (Default Switch)', addresses: ['172.25.208.1']),
+        (name: 'WLAN', addresses: ['10.7.196.157']),
+        (name: 'Tailscale', addresses: ['100.113.83.5']),
+      ]);
+      expect(picked, '100.113.83.5');
+    });
+
+    test('没有 Tailscale 时仍回到 WLAN，不被虚拟网卡抢走', () {
+      final picked = GroupHost.pickLanIpv4([
+        (name: 'vEthernet (Default Switch)', addresses: ['172.25.208.1']),
+        (name: 'WLAN', addresses: ['10.7.196.157']),
+      ]);
+      expect(picked, '10.7.196.157');
+    });
   });
 }
 
