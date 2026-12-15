@@ -60,22 +60,87 @@ class GroupHost {
     await server?.close(force: true);
   }
 
-  /// 本机在局域网里的 IPv4 地址，多网卡时取第一个可用的。
+  /// 本机在局域网里的 IPv4 地址，多网卡时优先选其他设备真能访问到的那块。
+  ///
+  /// Windows 上装了 Hyper-V / WSL / Docker 时，会多出 `vEthernet (Default Switch)`
+  /// 这类虚拟网卡，而且在网卡枚举里常常排在 WLAN 前面。若直接取第一个地址，
+  /// 二维码里的主机地址会变成 172.x 的虚拟网段，手机扫码必然连不上。
+  /// 所以这里先给物理网卡（Wi-Fi / 以太网 / 移动数据）更高优先级，
+  /// 虚拟网卡只作为实在没有别的地址时的兜底。
   static Future<String?> localIpv4() async {
     try {
       final interfaces = await NetworkInterface.list(
         type: InternetAddressType.IPv4,
         includeLoopback: false,
       );
-      for (final interface in interfaces) {
-        for (final address in interface.addresses) {
-          if (!address.address.startsWith('169.254.')) return address.address;
-        }
-      }
+      return pickLanIpv4([
+        for (final i in interfaces)
+          (name: i.name, addresses: [for (final a in i.addresses) a.address]),
+      ]);
     } catch (_) {
       // 桌面沙箱可能不允许枚举网卡，返回 null 由界面提示手填。
     }
     return null;
+  }
+
+  /// 从网卡列表里挑一个对外可达的 IPv4；纯函数，便于单测。
+  ///
+  /// 规则：跳过链路本地地址；Wi-Fi 优先于有线/移动数据，再优先于其他；
+  /// Hyper-V、WSL、Docker、VMware 等虚拟网卡垫底（仅当没有别的地址时才用）。
+  static String? pickLanIpv4(
+      List<({String name, List<String> addresses})> interfaces) {
+    String? best;
+    var bestScore = -1;
+    for (final iface in interfaces) {
+      final score = _interfaceScore(iface.name);
+      for (final ip in iface.addresses) {
+        if (ip.startsWith('169.254.') || ip == '0.0.0.0') continue;
+        if (score > bestScore) {
+          best = ip;
+          bestScore = score;
+        }
+      }
+    }
+    return best;
+  }
+
+  static int _interfaceScore(String name) {
+    final n = name.toLowerCase();
+    // 先认虚拟网卡：Windows 的 vEthernet 名字里也含 ethernet，必须先排除。
+    if (n.contains('vethernet') ||
+        n.contains('hyper-v') ||
+        n.contains('default switch') ||
+        n.contains('vmware') ||
+        n.contains('vmnet') ||
+        n.contains('vbox') ||
+        n.contains('virtualbox') ||
+        n.contains('docker') ||
+        n.contains('wsl')) {
+      return 0;
+    }
+    if (n.contains('wlan') ||
+        n.contains('wi-fi') ||
+        n.contains('wifi') ||
+        n.contains('wireless') ||
+        n.contains('wlp')) {
+      return 3;
+    }
+    if (n.contains('ethernet') ||
+        n.contains('以太网') ||
+        n.contains('eth') ||
+        n.contains('rmnet') ||
+        n.contains('cellular') ||
+        n.contains('wwan')) {
+      return 2;
+    }
+    if (n.contains('tailscale') ||
+        n.contains('zerotier') ||
+        n.contains('tun') ||
+        n.contains('utun') ||
+        n.contains('ppp')) {
+      return 1;
+    }
+    return 1;
   }
 
   Future<void> _handle(HttpRequest request) async {

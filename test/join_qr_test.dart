@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:paper_reader/core/join_qr.dart';
+import 'package:paper_reader/sync/group_host.dart';
 
 void main() {
   group('扫码加入载荷', () {
@@ -70,6 +71,39 @@ void main() {
 
     test('超长文本不当成本应用的码', () {
       expect(JoinQrPayload.tryParse('$kJoinQrPrefix${'A' * 2000}'), isNull);
+    });
+  });
+
+  group('主机地址选择（多网卡）', () {
+    test('Hyper-V 虚拟网卡排在 WLAN 前面时，选 WLAN 而不是 172.x', () {
+      final picked = GroupHost.pickLanIpv4([
+        (name: 'vEthernet (Default Switch)', addresses: ['172.25.208.1']),
+        (name: 'WLAN', addresses: ['192.168.43.44']),
+      ]);
+      expect(picked, '192.168.43.44');
+    });
+
+    test('只有虚拟网卡时仍兜底返回，避免界面没有地址', () {
+      final picked = GroupHost.pickLanIpv4([
+        (name: 'vEthernet (Default Switch)', addresses: ['172.25.208.1']),
+      ]);
+      expect(picked, '172.25.208.1');
+    });
+
+    test('跳过链路本地地址；Wi-Fi 优先于有线', () {
+      final picked = GroupHost.pickLanIpv4([
+        (name: 'Ethernet', addresses: ['169.254.10.2', '10.0.0.8']),
+        (name: 'WLAN', addresses: ['169.254.20.3', '192.168.43.44']),
+      ]);
+      expect(picked, '192.168.43.44');
+    });
+
+    test('Android 网卡名：wlan0 优先于 rmnet 移动数据', () {
+      final picked = GroupHost.pickLanIpv4([
+        (name: 'rmnet_data0', addresses: ['10.82.13.7']),
+        (name: 'wlan0', addresses: ['192.168.1.23']),
+      ]);
+      expect(picked, '192.168.1.23');
     });
   });
 }
