@@ -32,6 +32,7 @@ migrate_working_dir/
 .pub/
 /build/
 /coverage/
+/dist/
 
 # 本地工具/工作区缓存（不属于源码）
 /.cache/
@@ -40,6 +41,9 @@ migrate_working_dir/
 /.claude/
 *.tmp
 *.bak
+
+# 课程汇报等非项目资料（仅本地归档，不入库）
+/archive/
 
 # 本机签名配置（由 keystore 目录下的签名脚本临时生成，构建后自动删除）
 /android/signing.properties

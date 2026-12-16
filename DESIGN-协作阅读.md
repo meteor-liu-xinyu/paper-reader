@@ -16,7 +16,7 @@
 | `DESIGN.md` §13.2 | 逐项落地表里写"高亮 / 批注：不做（设计已列入 P2）" |
 | `lib/data/tables.dart` | 12 张表没有 annotation；`notes` 只有 `item_id + content`，无作者、无页码、无坐标 |
 | ~~`lib/import/zotero_adapter.dart:108`~~ | 导入时把 Zotero 的 `annotation` 类型记录直接丢弃（v1.6 已移除 Zotero 导入，问题随之消失） |
-| `第一次汇报/讲稿-5min.md` P3 | 汇报口径把"PDF 批注与高亮"列为范围外 |
+| `archive/第一次汇报/讲稿-5min.md` P3 | 汇报口径把"PDF 批注与高亮"列为范围外 |
 
 `notes` 不能当标注用：它挂在条目上而不是页/句子上，也没有作者与共享范围。所以协作功能的第一步不是"共享标注"，而是**先把标注做出来**，并且一开始就带上 `user_id` 与 `group_id`。
 
@@ -466,7 +466,7 @@ SQLite 把 `sqlite_sequence` 按 `max(seq, rowid)` 收敛，刚加入时 `items`
 
 - `DESIGN.md` §1.1 定位、§11 架构简化论证最后一行、§8 P2、§13.2
 - `README.md` 功能表与"已知限制"最后两条
-- `第一次汇报/讲稿-5min.md` P3
+- `archive/第一次汇报/讲稿-5min.md` P3
 
 新口径建议：
 
