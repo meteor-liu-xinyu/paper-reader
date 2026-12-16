@@ -230,3 +230,9 @@ tool/app_icon_1024.png       图标母版预览
 - 无云端账号体系 —— 认证的作用域在公网服务，本地库的访问边界由 OS 沙箱承担。
 
 设计到实现的完整偏差记录见 `DESIGN.md` §13。
+
+---
+
+## 许可
+
+本项目基于 [MIT License](LICENSE) 开源。随包内置的 Noto Sans SC 字体遵循 SIL Open Font License 1.1，见 `assets/fonts/OFL.txt`。
