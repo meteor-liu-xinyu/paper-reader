@@ -152,6 +152,13 @@ const List<String> kGroupPostStatements = [
       ') THEN RAISE(ABORT, \'not a group member\') END; END',
 ];
 
+/// 讨论权限触发器名；身份 id 迁移（本机先有讨论、再加入局域网小组）期间
+/// 需要临时摘掉后重建，否则迁移中的 group_posts 更新会被成员校验挡住。
+const List<String> kGroupPostTriggerNames = [
+  'trg_group_post_require_member',
+  'trg_group_post_require_member_u',
+];
+
 /// v3 新增：活动流索引（表本身由 Drift createAll/createTable 建）。
 ///
 /// 用 IF NOT EXISTS：v4 重建 activities（改 CHECK）会连带丢掉索引，

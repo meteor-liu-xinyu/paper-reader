@@ -293,8 +293,17 @@ class GroupPeer {
   ///
   /// 三件事缺一不可：id 本身、引用它们的列、以及 `sqlite_sequence`。
   /// 只改前两者的话，下一行新数据仍从旧序列取号，会立刻撞上主机推来的行。
+  ///
+  /// 权限触发器也必须先摘掉：迁移时 `group_posts.group_id` 会先于
+  /// `group_members.group_id` 更新，`trg_group_post_require_member_u`
+  /// 看到"新组号 + 旧成员表"会误判成非成员，导致"本机先建组讨论、
+  /// 再加入局域网小组"整批失败。标注与讨论的触发器都在迁移后重建。
   Future<void> relocateLocalIds(int offset) async {
-    for (final name in kAnnotationTriggerNames) {
+    final triggerNames = [
+      ...kAnnotationTriggerNames,
+      ...kGroupPostTriggerNames,
+    ];
+    for (final name in triggerNames) {
       await db.customStatement('DROP TRIGGER IF EXISTS $name');
     }
     try {
@@ -325,7 +334,10 @@ class GroupPeer {
       }
       localUserId = localUserId + offset;
     } finally {
-      for (final statement in kAnnotationTriggerStatements) {
+      for (final statement in [
+        ...kAnnotationTriggerStatements,
+        ...kGroupPostStatements,
+      ]) {
         await db.customStatement(statement);
       }
     }

@@ -4,6 +4,7 @@ import 'package:drift/drift.dart' show Variable;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:paper_reader/data/collab_mutations.dart';
+import 'package:paper_reader/data/collab_queries.dart';
 import 'package:paper_reader/data/database.dart';
 import 'package:paper_reader/data/file_store.dart';
 import 'package:paper_reader/data/mutations.dart';
@@ -786,6 +787,42 @@ void main() {
           .getSingle();
       expect(row.data['user_id'], 1000001,
           reason: '标注归属要跟着身份一起挪，否则会挂到主机用户上');
+    });
+
+    test('空库先建本地组讨论、再加入主机组：本地讨论保留，组内讨论照常同步', () async {
+      final seed = await seedHost();
+      final (_, base) = await startHost();
+
+      // 加入前：本机库为空，先建一个本地组「开题讨论」并发一条消息。
+      expect(await peer.select(peer.items).get(), isEmpty);
+      final localGroup = await peer.createGroup('开题讨论');
+      await peer.postGroupMessage(localGroup, '开题：先读 Attention');
+      final before = await peer.watchGroupPosts(localGroup).first;
+      expect(before.map((p) => p.body), ['开题：先读 Attention']);
+
+      // 之后扫码加入主机组（模拟手机先空库讨论、再加入电脑的组）。
+      final client = GroupPeer(db: peer, store: storePeer);
+      final join = await client.join(base, code: seed.code, displayName: '手机');
+
+      // 本地组与消息都还在（id 已迁到本机区段），主机组与共享论文也进来了。
+      final groups = await peer.select(peer.readingGroups).get();
+      expect(groups.map((g) => g.name), containsAll(['开题讨论', '多模态精读']));
+      final localGroupAfter = groups.firstWhere((g) => g.name == '开题讨论');
+      expect(localGroupAfter.id, isNot(join.groupId));
+      final localPostAfter = await (peer.select(peer.groupPosts)
+            ..where((t) => t.body.equals('开题：先读 Attention')))
+          .getSingle();
+      expect(localPostAfter.groupId, localGroupAfter.id);
+      expect(await peer.watchGroupPosts(localGroupAfter.id).first, hasLength(1));
+      expect((await peer.select(peer.items).get()).map((i) => i.title),
+          contains('共读：多模态对齐'));
+
+      // 手机在主机组里发讨论，一轮往返后主机能看到，且没有报错。
+      await peer.postGroupMessage(join.groupId, '我负责 3.2 节', userId: join.userId);
+      final round = await client.roundTrip(linkOf(base, seed.groupId, seed.code));
+      expect(round.warnings, isEmpty);
+      final hostPosts = await host.watchGroupPosts(seed.groupId).first;
+      expect(hostPosts.map((p) => p.body), contains('我负责 3.2 节'));
     });
   });
 }
