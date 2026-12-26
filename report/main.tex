@@ -1,0 +1,469 @@
+% !TeX program = xelatex
+\documentclass[UTF8,zihao=-4,a4paper]{ctexart}
+
+\usepackage{geometry}
+\geometry{left=2.8cm,right=2.8cm,top=2.6cm,bottom=2.8cm}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\setmainfont{Times New Roman}
+\setCJKmainfont{SimSun}[BoldFont=SimHei]
+\usepackage{array,tabularx}
+\usepackage{booktabs,tikz,caption}
+\usetikzlibrary{arrows.meta,positioning}
+\colorlet{ink}{black}
+
+
+\DeclareCaptionFont{scucap}{\zihao{5}\bfseries}
+\captionsetup{hypcap=false,font=scucap,labelsep=quad,skip=6pt}
+\captionsetup[table]{position=above}
+
+\newcommand{\hd}[1]{\bfseries #1}
+\renewcommand{\arraystretch}{1.48}
+\tikzset{box/.style={draw=black!65,fill=white,text=ink,align=center,minimum height=13mm,minimum width=38mm,font=\small},edge/.style={-{Stealth[length=2mm]},thick,ink!65}}
+\usepackage{needspace}
+\setlength{\parskip}{3pt plus 1pt}
+\raggedbottom
+\setlength{\tabcolsep}{6pt}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+\newcommand{\lead}[1]{\par\needspace{3\baselineskip}\noindent{\bfseries #1}\quad}
+\newcommand{\person}[2]{\makebox[4em][s]{#1}\hspace{12mm}\textcolor{ink}{#2}}
+\AtBeginDocument{\hypersetup{pdftitle={Paper Reader 文献管理与协作阅读系统},pdfauthor={Paper Reader}}}
+
+\setlength{\emergencystretch}{2em}
+
+\usepackage{titlesec}
+\usepackage{fancyhdr}
+\usepackage{lastpage}
+\usepackage{hyperref}
+\usepackage{listings}
+
+
+\definecolor{SCURed}{HTML}{C20C0C}
+\colorlet{themecolor}{SCURed}
+\hypersetup{hidelinks}
+
+\titleformat{\section}{\zihao{3}\bfseries\color{black}}{\thesection}{0.8em}{}
+\titleformat{\subsection}{\zihao{4}\bfseries\color{black}}{\thesubsection}{0.6em}{}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\textcolor{themecolor}{四川大学·课程设计报告}}
+\fancyhead[R]{\textcolor{themecolor}{\thepage/\pageref{LastPage}}}
+\setlength{\headheight}{25pt}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{themecolor}\leaders\hrule height \headrulewidth\hfill}}
+
+\lstset{basicstyle=\ttfamily\zihao{5},keywordstyle=\bfseries,
+  numbers=none,breaklines=true,showstringspaces=false,columns=fullflexible}
+\newcommand{\SCUTitlePage}{
+\begin{titlepage}
+  \centering
+  \vspace*{1cm}
+  \includegraphics[width=0.28\textwidth]{scu_logo.png}\par
+  \vspace{0.8cm}
+  {\Huge \bfseries 课程设计报告 \par}
+  \vspace{0.3cm}
+  {\Large \color{themecolor} Sichuan University \par}
+  \vspace{1.6cm}
+  \renewcommand{\arraystretch}{1.85}
+  \begin{tabular}{>{\bfseries\color{ink}}r l}
+  课程名称：& 数据库系统（2026）\\
+  项目名称：& Paper Reader 文献管理与协作阅读系统\\[5pt]
+  组\hspace{2em}长：& \person{姓名}{\rule{3cm}{0.4pt}}\\
+  组\hspace{2em}员：& \person{成员甲}{\rule{3cm}{0.4pt}}\\
+  & \person{成员乙}{\rule{3cm}{0.4pt}}\\
+  & \person{成员丙}{\rule{3cm}{0.4pt}}
+  \end{tabular}
+  \vfill
+  {\large 2026 年 12 月 26 日\par}
+\end{titlepage}}
+\begin{document}
+\SCUTitlePage
+
+
+\needspace{8\baselineskip}\section{选题背景}
+
+\needspace{5\baselineskip}\subsection{选题与项目范围}
+
+小组共读时，大家用的是同一篇论文，读到的页码、写下的笔记却各不相同。有人想把一句话标给同伴看，也有人只想留给自己。Paper Reader 把文献管理和 PDF 阅读放在同一个应用里，让读者在标注时决定哪些内容可以共享。
+
+文献、标注和进度保存在本机，PDF 存放在应用私有目录。共读时，由一台设备临时担任主机，其他成员通过局域网加入。不建组也能独立使用文献库，整个过程不需要云端账号和中心服务器。
+
+\needspace{5\baselineskip}\subsection{功能范围}
+
+\par\noindent\begin{minipage}{\linewidth}\captionof{table}{主要功能与负责人}\zihao{5}\renewcommand{\arraystretch}{1.12}\begin{tabularx}{\linewidth}{@{}p{1.95cm}Lp{1.35cm}@{}}
+\toprule
+\hd{模块}&\hd{功能}&\hd{负责人}\\
+\midrule
+文献导入&DOI、arXiv、OpenAlex 检索；本地PDF；参考文献单篇/\allowbreak{}批量导入；导入预览、勾选和导入报告&组长\\[3pt]
+文献库&条目维护、三态阅读状态、笔记、附件、回收站；多级集合、标签、组合筛选与中文全文检索&组员丙\\[3pt]
+PDF 阅读&50\%–400\% 缩放、页码跳转、目录、文档内搜索、内外链接、书签、夜间反色、常亮、按篇续读&组员甲\\[3pt]
+标注&四色文字选区高亮、批注与回复、页边批注条、按页标注列表、Markdown 导出&组员甲\\[3pt]
+对照阅读&宽屏下左右各开一篇论文；两栏独立进度与标注，可互换、可只关一栏&组长\\[3pt]
+小组协作&建组与成员管理、二维码或地址加邀请码加入、共享论文、组内讨论、共读者进度、局域网同步&组员乙\\[3pt]
+活动记录&建组、加入、共享、标注、回复等操作留痕；组内时间线与设置页“最近活动”&组员乙\\[3pt]
+界面与质量&Material 3 主题、随包中文字体、响应式与空态/\allowbreak{}错态设计、226 项自动化测试、CI 配置&组员丙\\[3pt]
+\bottomrule\end{tabularx}\end{minipage}\par\medskip
+
+\clearpage\subsection{课程设计目标}
+
+我们用三个问题检查数据库设计：从不同来源导入同一篇论文，怎样保留来源而不产生重复条目？两个人同时修改批注，怎样发现旧版本？分享一篇论文后，哪些记录应当留在本机？这三类操作分别涉及唯一约束与事务、并发控制，以及跨表查询和权限检查。
+
+\needspace{5\baselineskip}\subsection{阅读过程中的几个设计选择}
+
+\lead{统一的多源导入管道}DOI、arXiv、OpenAlex、本地PDF 和参考文献先统一为同一种导入记录，再经预览、开放全文抓取、去重合并和逐条savepoint 写入数据库；后到记录只补空缺，重复导入不会生成重复条目。
+
+\lead{局域网下扫码加入的小组共读}组主打开局域网协作并出示二维码，成员扫码即可加入；加入后在组内共享论文、PDF、标注、讨论、活动和阅读进度，不依赖云端账号。
+
+\lead{快捷添加参考文献至文献库}点击PDF 引用链接或选中含DOI/\allowbreak{}arXiv 的文字即可识别参考文献；已在库的可直接阅读或分屏打开，未入库的可单篇或批量导入，省去手工复制标识和检索的步骤。
+
+\lead{分屏对照阅读}宽屏下左右两栏各开一篇论文，可左右互换、只关闭一栏；两栏共用完整阅读器的搜索、标注和书签，但各自保留页码、缩放和弹出层状态。
+
+\lead{移动端与Windows 端支持}同一套Flutter 代码覆盖Android 和Windows，主要流程在两端均可用；Windows 端通过地址和邀请码加入小组，弥补桌面端没有摄像头扫码的差异。
+
+\needspace{8\baselineskip}\section{技术路线}
+
+\needspace{5\baselineskip}\subsection{技术选型与开发平台}
+
+客户端采用Flutter、Riverpod 与Drift/\allowbreak{}SQLite，分别负责跨平台界面、状态管理和本地数据；PDF用pdfrx 渲染，网络与二维码由Dio、qr\_\allowbreak{}flutter、mobile\_\allowbreak{}scanner 处理。主要运行平台是Android 与Windows；Windows 端可用地址加邀请码加入小组，iOS 仅完成工程配置，尚未真机验证。
+
+\needspace{5\baselineskip}\subsection{总体架构}
+
+代码按“界面—状态—业务服务—数据访问—存储”分层，如图1。界面通过Riverpod 订阅查询流和协作会话；导入管道、参考文献、局域网同步和文件仓库等服务直接访问Drift 数据层；数据层统一维护SQLite 表、FTS5、权限触发器和PDF 仓库。
+
+\par\noindent\begin{minipage}{\linewidth}\centering\begin{tikzpicture}[node distance=6mm, every node/.style={font=\small}]
+\node[box,minimum width=14.4cm,minimum height=1.2cm,fill=white] (n0) at (0,-0.0) {\textbf{界面层}\\[-1pt]\footnotesize 文献库、集合、小组、标签、设置、条目详情、ReaderPage、对照阅读与导入预览};
+\node[box,minimum width=14.4cm,minimum height=1.2cm,fill=white] (n1) at (0,-1.62) {\textbf{状态层 · Riverpod}\\[-1pt]\footnotesize ItemQuery、流式 Provider、CollabSession（前台每 3 秒轮询）、GroupHost};
+\draw[edge] (n0)--(n1);
+\node[box,minimum width=14.4cm,minimum height=1.2cm,fill=white] (n2) at (0,-3.24) {\textbf{业务服务}\\[-1pt]\footnotesize 适配器、ImportPipeline、ReferenceService、pdfrx、标注锚点、GroupPeer、FileStore};
+\draw[edge] (n1)--(n2);
+\node[box,minimum width=14.4cm,minimum height=1.2cm,fill=white] (n3) at (0,-4.86) {\textbf{数据访问 · AppDatabase}\\[-1pt]\footnotesize Drift 查询、事务、聚合视图、FTS5 全文检索、权限触发器};
+\draw[edge] (n2)--(n3);
+\node[box,minimum width=14.4cm,minimum height=1.2cm,fill=white] (n4) at (0,-6.48) {\textbf{本地存储}\\[-1pt]\footnotesize SQLite 数据库文件与 PDF 文件仓库，后者按 SHA-256 哈希值的前两位划分目录};
+\draw[edge] (n3)--(n4);
+
+\end{tikzpicture}\captionof{figure}{Paper Reader 的分层结构与模块调用关系}\end{minipage}\par\medskip
+
+\needspace{5\baselineskip}\subsection{关键技术问题}
+
+\par\noindent\begin{minipage}{\linewidth}\captionof{table}{关键问题与处理方式}\zihao{5}\renewcommand{\arraystretch}{1.12}\begin{tabularx}{\linewidth}{@{}p{3cm}L@{}}
+\toprule
+\hd{问题}&\hd{处理方式}\\
+\midrule
+多源去重与容错&统一ImportRecord；先预览、后写入数据库；文件哈希、来源键、DOI/\allowbreak{}arXiv 逐级去重；每条一个savepoint，后到记录只补空缺\\[3pt]
+中文论文检索&写入和查询两侧都做连续汉字bigram；FTS5 外部内容表配合插入/\allowbreak{}更新/\allowbreak{}删除触发器；与结构化筛选在同一SQL 中AND\\[3pt]
+PDF 标注并发&PDF 坐标矩形存JSON；页码、归一化引文和0.1 pt 坐标量化后做SHA-256 锚点；部分唯一索引去重；version 乐观锁避免覆盖\\[3pt]
+局域网共读安全&组主内嵌HTTP 服务；成员推送自己的写入、拉取组快照、双向补文件；设备UUID + 成员资格鉴权；数据库触发器检查标注与讨论权限\\[3pt]
+\bottomrule\end{tabularx}\end{minipage}\par\medskip
+
+\needspace{8\baselineskip}\section{概要设计}
+
+\needspace{5\baselineskip}\subsection{功能结构}
+
+导入模块把在线题录或本地文件交给文献库。文献库维护条目、集合、标签和回收站，并为筛选和全文检索提供数据。打开附件后，阅读器负责 PDF 渲染、选区定位、批注回复和导出。协作模块只同步小组涉及的成员、共享论文、讨论、活动与共读进度。四个模块共用 AppDatabase 和 FileStore，避免各自保存一份容易过期的数据。
+
+用户角色分为本机用户和小组成员。本机用户拥有自己的文献库、标注、笔记、书签与阅读进度；小组成员的协作权限相同，均能共享论文、写组内标注、发讨论和同步进度，只有组主多出改角色、移出成员和解散小组的管理能力。
+
+\needspace{5\baselineskip}\subsection{数据库概念设计}
+
+数据库共有 21 张表。图 2 和图 3 分别展示文献库与协作中的主要关系。箭头从被引用的记录指向关联记录，PK、FK 和 UK 分别表示主键、外键和唯一键。
+
+\par\noindent\begin{minipage}{\linewidth}\centering\begin{tikzpicture}[node distance=6mm, every node/.style={font=\small}]
+\node[box,inner sep=2pt,minimum height=17mm,minimum width=43mm,fill=white,draw=black!65] (a) at (0.0,0.0) {{\bfseries authors  作者}\\[-1pt]{\footnotesize id PK · name}\\[-1pt]{\footnotesize name\_\allowbreak{}norm}};
+\node[box,inner sep=2pt,minimum height=17mm,minimum width=43mm,fill=white,draw=black!65] (c) at (5.22,0.0) {{\bfseries collections  集合}\\[-1pt]{\footnotesize id PK · parent\_\allowbreak{}id FK}\\[-1pt]{\footnotesize name · name\_\allowbreak{}norm}};
+\node[box,inner sep=2pt,minimum height=17mm,minimum width=43mm,fill=white,draw=black!65] (t) at (10.44,0.0) {{\bfseries tags  标签}\\[-1pt]{\footnotesize id PK · name}\\[-1pt]{\footnotesize name\_\allowbreak{}norm}};
+\node[box,inner sep=2pt,minimum height=17mm,minimum width=43mm,fill=white,draw=black!65] (s) at (0.0,-2.65) {{\bfseries item\_\allowbreak{}sources  来源}\\[-1pt]{\footnotesize id PK · item\_\allowbreak{}id FK}\\[-1pt]{\footnotesize 来源类型与来源键 UK}};
+\node[box,inner sep=2pt,minimum height=17mm,minimum width=43mm,fill=white,draw=black!65] (i) at (5.22,-2.65) {{\bfseries items  文献}\\[-1pt]{\footnotesize id PK · title · year}\\[-1pt]{\footnotesize doi · arxiv\_\allowbreak{}id · search\_\allowbreak{}text}};
+\node[box,inner sep=2pt,minimum height=17mm,minimum width=43mm,fill=white,draw=black!65] (n) at (10.44,-2.65) {{\bfseries notes  笔记}\\[-1pt]{\footnotesize id PK · item\_\allowbreak{}id FK}\\[-1pt]{\footnotesize user\_\allowbreak{}id FK · content}};
+\node[box,inner sep=2pt,minimum height=17mm,minimum width=43mm,fill=white,draw=black!65] (p) at (0.0,-5.3) {{\bfseries reading\_\allowbreak{}progress}\\[-1pt]{\footnotesize 附件与用户联合主键}\\[-1pt]{\footnotesize last\_\allowbreak{}page · 缩放模式与比例}};
+\node[box,inner sep=2pt,minimum height=17mm,minimum width=43mm,fill=white,draw=black!65] (f) at (5.22,-5.3) {{\bfseries attachments  附件}\\[-1pt]{\footnotesize id PK · item\_\allowbreak{}id FK 可空}\\[-1pt]{\footnotesize sha256 UK · rel\_\allowbreak{}path UK}};
+\node[box,inner sep=2pt,minimum height=17mm,minimum width=43mm,fill=white,draw=black!65] (b) at (10.44,-5.3) {{\bfseries bookmarks  书签}\\[-1pt]{\footnotesize id PK · attachment\_\allowbreak{}id FK}\\[-1pt]{\footnotesize user\_\allowbreak{}id FK · page}};
+\draw[edge] (a)--node[midway,fill=white,inner sep=0.4pt,font=\scriptsize]{M:N}(i);
+\draw[edge] (c)--node[midway,fill=white,inner sep=0.4pt,font=\scriptsize]{M:N}(i);
+\draw[edge] (t)--node[midway,fill=white,inner sep=0.4pt,font=\scriptsize]{M:N}(i);
+\draw[edge] (i)--node[midway,fill=white,inner sep=0.4pt,font=\scriptsize]{1:N}(s);
+\draw[edge] (i)--node[midway,fill=white,inner sep=0.4pt,font=\scriptsize]{1:N}(n);
+\draw[edge] (i)--node[midway,fill=white,inner sep=0.4pt,font=\scriptsize]{1:N}(f);
+\draw[edge] (f)--node[midway,fill=white,inner sep=0.4pt,font=\scriptsize]{1:N}(p);
+\draw[edge] (f)--node[midway,fill=white,inner sep=0.4pt,font=\scriptsize]{1:N}(b);
+
+\end{tikzpicture}\captionof{figure}{文献库核心实体与阅读记录}\end{minipage}\par\medskip
+
+M:N 关系均通过关联表实现：文献与作者用item\_\allowbreak{}authors（带作者顺序），文献与标签用item\_\allowbreak{}tags，文献与集合用item\_\allowbreak{}collections。删除文献时三张关联表随外键级联，集合本身和标签本身不会被删除。attachments.item\_\allowbreak{}id 可为空，表示尚无元数据的PDF 先作为孤儿附件保存到本机；item\_\allowbreak{}sources 使一条文献可以同时保留DOI、arXiv、OpenAlex 等多个来源身份。
+
+\par\noindent\begin{minipage}{\linewidth}\centering\begin{tikzpicture}[node distance=6mm, every node/.style={font=\small}]
+\node[box,inner sep=2pt,minimum height=17mm,minimum width=43mm,fill=white,draw=black!65] (u) at (0.0,0.0) {{\bfseries users  用户}\\[-1pt]{\footnotesize id PK · display\_\allowbreak{}name}\\[-1pt]{\footnotesize name\_\allowbreak{}norm UK · client\_\allowbreak{}uuid}};
+\node[box,inner sep=2pt,minimum height=17mm,minimum width=43mm,fill=white,draw=black!65] (g) at (5.22,0.0) {{\bfseries reading\_\allowbreak{}groups  小组}\\[-1pt]{\footnotesize id PK · owner\_\allowbreak{}id FK}\\[-1pt]{\footnotesize invite\_\allowbreak{}code UK · archived\_\allowbreak{}at}};
+\node[box,inner sep=2pt,minimum height=17mm,minimum width=43mm,fill=white,draw=black!65] (i) at (10.44,0.0) {{\bfseries group\_\allowbreak{}items  共享}\\[-1pt]{\footnotesize 小组与条目联合主键}\\[-1pt]{\footnotesize shared\_\allowbreak{}by FK · shared\_\allowbreak{}at}};
+\node[box,inner sep=2pt,minimum height=17mm,minimum width=43mm,fill=white,draw=black!65] (m) at (0.0,-2.65) {{\bfseries group\_\allowbreak{}members  成员}\\[-1pt]{\footnotesize 小组与用户联合主键}\\[-1pt]{\footnotesize role · revoked\_\allowbreak{}at}};
+\node[box,inner sep=2pt,minimum height=17mm,minimum width=43mm,fill=white,draw=black!65] (a) at (5.22,-2.65) {{\bfseries annotations  标注}\\[-1pt]{\footnotesize id PK · group\_\allowbreak{}id FK 可空}\\[-1pt]{\footnotesize 附件 · 作者 · 页码 · 锚点}};
+\node[box,inner sep=2pt,minimum height=17mm,minimum width=43mm,fill=white,draw=black!65] (p) at (10.44,-2.65) {{\bfseries group\_\allowbreak{}posts  讨论}\\[-1pt]{\footnotesize id PK · group\_\allowbreak{}id FK}\\[-1pt]{\footnotesize user\_\allowbreak{}id FK · body · 删除时间}};
+\node[box,inner sep=2pt,minimum height=17mm,minimum width=43mm,fill=white,draw=black!65] (e) at (0.0,-5.3) {{\bfseries activities  活动}\\[-1pt]{\footnotesize id PK · actor\_\allowbreak{}id FK}\\[-1pt]{\footnotesize kind · summary · payload\_\allowbreak{}json}};
+\node[box,inner sep=2pt,minimum height=17mm,minimum width=43mm,fill=white,draw=black!65] (r) at (5.22,-5.3) {{\bfseries annotation\_\allowbreak{}comments}\\[-1pt]{\footnotesize id PK · annotation\_\allowbreak{}id FK}\\[-1pt]{\footnotesize user\_\allowbreak{}id FK · body · 删除时间}};
+\draw[edge] (u)--node[midway,fill=white,inner sep=0.4pt,font=\scriptsize]{1:N}(g);
+\draw[edge] (g)--node[midway,fill=white,inner sep=0.4pt,font=\scriptsize]{1:N}(i);
+\draw[edge] (u)--node[midway,fill=white,inner sep=0.4pt,font=\scriptsize]{1:N}(m);
+\draw[edge] (g)--node[midway,fill=white,inner sep=0.4pt,font=\scriptsize]{1:N}(m);
+\draw[edge] (g)--node[midway,fill=white,inner sep=0.4pt,font=\scriptsize]{0..1:N}(a);
+\draw[edge] (g)--node[midway,fill=white,inner sep=0.4pt,font=\scriptsize]{1:N}(p);
+\draw[edge] (a)--node[midway,fill=white,inner sep=0.4pt,font=\scriptsize]{1:N}(r);
+
+\end{tikzpicture}\captionof{figure}{小组成员、共享论文与协作记录}\end{minipage}\par\medskip
+
+活动表按事件类型关联操作者、小组、文献或附件。例如，共享论文要记录共享人和条目，加入小组则不需要附件。为便于阅读，图中省略了操作者以及其他指向用户表的连线。
+
+标注与回复都带client\_\allowbreak{}uuid 作为同步幂等键；annotations.group\_\allowbreak{}id 为空是私人标注，非空才进入小组共享范围。group\_\allowbreak{}members 的role 只有owner/\allowbreak{}editor，revoked\_\allowbreak{}at 作为移出成员的墓碑；group\_\allowbreak{}items 记录共享者shared\_\allowbreak{}by，同步时只插入不覆盖。
+
+\lead{同一篇论文的两种标注}假设一位成员在第七页先给自己画了一条高亮，随后又把同一句话标给小组看。两条记录的附件、用户、页码和选区都相同，区别在于后一条记录指定了小组。共享时若只按附件筛选，就会把前一条私人标注也发出去。因此，共享论文和共享标注需要分别判断，前者查共享关系，后者还要核对标注所属的小组。
+\clearpage\section{详细设计}
+
+\needspace{5\baselineskip}\subsection{数据库逻辑结构}
+
+数据库共21 张表，按职责分组如表3。表间关系以主键/\allowbreak{}外键约束落实，文献为核心实体，附件、标注和进度围绕附件展开，用户与小组通过成员表、共享表和各类“组归属”列连接。
+
+\par\noindent\begin{minipage}{\linewidth}\captionof{table}{数据库中的 21 张表及其用途}\zihao{5}\renewcommand{\arraystretch}{1.12}\begin{tabularx}{\linewidth}{@{}p{2.5cm}L@{}}
+\toprule
+\hd{分组}&\hd{数据表与用途}\\
+\midrule
+文献本体&items（条目与元数据状态）、authors/\allowbreak{}item\_\allowbreak{}authors（有序作者）、tags/\allowbreak{}item\_\allowbreak{}tags、item\_\allowbreak{}sources（跨来源身份）、notes（个人笔记）\\[3pt]
+集合&collections（自引用父子关系）、item\_\allowbreak{}collections（文献—集合多对多）\\[3pt]
+文件与阅读&attachments（PDF 文件记录）、reading\_\allowbreak{}progress（按用户页码与缩放姿态）、bookmarks（按用户页书签）\\[3pt]
+用户与小组&users、reading\_\allowbreak{}groups、group\_\allowbreak{}members（角色与撤销时间）、group\_\allowbreak{}items（共享者与共享时间）\\[3pt]
+协作内容&annotations、annotation\_\allowbreak{}comments、group\_\allowbreak{}posts、activities\\[3pt]
+导入审计&import\_\allowbreak{}runs（每批导入的状态、计数、摘要）\\[3pt]
+\bottomrule\end{tabularx}\end{minipage}\par\medskip
+
+有两个建模选择直接影响后面的行为。第一，来源身份单独放在item\_\allowbreak{}sources，以(source\_\allowbreak{}type, source\_\allowbreak{}key) 唯一；同一篇论文可先后从DOI、arXiv 和OpenAlex 命中，独立表既保留来源又用于跨来源合并。第二，附件与阅读进度分离，且attachments.item\_\allowbreak{}id 允许为空：附件插入后基本不变，进度则随翻页更新；尚无元数据的PDF 以孤儿附件存在。
+
+文件不存入SQLite 的BLOB，而是放在应用私有目录的仓库中：SHA-256 哈希即相对路径的一部分，目录按哈希前两位分桶；数据库只存相对路径、哈希、原文件名、字节数、页数和可选条目id。阅读进度主键为(attachment\_\allowbreak{}id, user\_\allowbreak{}id)，书签按“附件+ 用户+ 页”唯一；这样同一篇论文被多人共读时，每人有自己的进度和书签。
+
+\needspace{5\baselineskip}\subsection{数据库物理设计与完整性}
+
+每次打开连接先设置PRAGMA foreign\_\allowbreak{}keys = ON、journal\_\allowbreak{}mode = WAL、synchronous = NORMAL 和5000 ms 的busy\_\allowbreak{}timeout，再由Drift 按schemaVersion = 8 迁移。migrationSteps把v1$\rightarrow$v2 到v7$\rightarrow$v8 每一步登记为独立动作；测试用手工搭出的旧库夹具升级，断言user\_\allowbreak{}version、旧数据行和外键、新列/\allowbreak{}索引/\allowbreak{}触发器均正常，且PRAGMA foreign\_\allowbreak{}key\_\allowbreak{}check 没有破损。重建主键时采用“改名旧表$\rightarrow$建新表$\rightarrow$回填$\rightarrow$换名”，不依赖事务内无效的PRAGMA foreign\_\allowbreak{}keys = OFF；v8 还把历史只读角色reader 归一为editor。
+
+\lead{列级约束与外键}阅读状态、元数据状态、年份范围、引文长度、颜色集合、JSON 合法性写在表定义中；ON DELETE CASCADE/\allowbreak{}RESTRICT 决定删除条目、附件或标签时哪些关联随之消失、哪些必须保留。
+
+\lead{唯一与部分唯一索引}来源身份、附件哈希/\allowbreak{}相对路径、同层集合名、用户设备UUID、标注锚点、页书签各有唯一目标；带WHERE deleted\_\allowbreak{}at IS NULL 的唯一索引允许软删除后的同一对象重新创建。根集合的parent\_\allowbreak{}id 可为空，SQLite 普通复合唯一键对NULL 不生效，改用(COALESCE(parent\_\allowbreak{}id, 0), name\_\allowbreak{}norm)。
+
+\lead{事务}新建条目同时写作者、标签、集合和来源；建组同时写组、成员、活动；标注、回复与对应活动分别同事务；导入的每条记录各有savepoint。
+
+\lead{触发器}FTS 索引跟随items.search\_\allowbreak{}text 更新；组内标注与讨论的INSERT/\allowbreak{}UPDATE 由SQLite 触发器校验成员资格和共享关系，绕过Dart 直接执行SQL 也仍会被拒绝。触发器的UPDATE 侧只在归属变化时校验，比较使用NULL 安全的IS NOT，避免“NULL 改成某组”绕过检查。
+
+\lead{文件一致性}新文件先入仓库、再插数据库行；删除时先删行并收集不再被引用的路径、后删文件，避免“有行无文件”。PDF 下载只接受\%PDF- 开头，校验长度和文件尾部的\%\%EOF，单篇上限120 MB。
+
+\needspace{5\baselineskip}\subsection{关键流程与算法设计}
+
+\lead{统一导入管道}所有来源先转成ImportRecord；在线检索结果进入预览页，可解析的记录默认勾选，已入库的记录会显示徽章，确认后再合并，解析失败项不可选。用户确认后才按图 4 所示的步骤入库。
+
+\par\noindent\begin{minipage}{\linewidth}\centering\begin{tikzpicture}[node distance=6mm, every node/.style={font=\small}]
+\node[box,minimum width=14.4cm,minimum height=1.2cm,fill=white] (n0) at (0,-0.0) {\textbf{获取候选记录}\\[-1pt]\footnotesize DOI、OpenAlex、arXiv、本地 PDF、参考文献};
+\node[box,minimum width=14.4cm,minimum height=1.2cm,fill=white] (n1) at (0,-1.62) {\textbf{整理与预览}\\[-1pt]\footnotesize 转为 ImportRecord，规范化字段与标签；预览时不写入数据库，解析失败项不可选};
+\draw[edge] (n0)--(n1);
+\node[box,minimum width=14.4cm,minimum height=1.2cm,fill=white] (n2) at (0,-3.24) {\textbf{用户确认后执行 ImportPipeline}\\[-1pt]\footnotesize 按需下载开放全文，依次比对文件哈希、来源键、DOI 或 arXiv 标识};
+\draw[edge] (n1)--(n2);
+\node[box,minimum width=14.4cm,minimum height=1.2cm,fill=white] (n3) at (0,-4.86) {\textbf{逐条提交与汇总}\\[-1pt]\footnotesize 已有条目只补空缺，每条记录单设保存点；汇总新建、合并、跳过与失败数量};
+\draw[edge] (n2)--(n3);
+
+\end{tikzpicture}\captionof{figure}{文献从检索到入库的处理顺序}\end{minipage}\par\medskip
+
+\clearpage 入库阶段由 ImportPipeline.\_\allowbreak{}writeOne 完成。去重先比较附件内容哈希，再按“来源类型+ 来源键”找到原有条目，最后用arXiv ID 或DOI 做跨源合并。命中条目后，后到的记录只补空白字段，不覆盖已有非空值；作者只在原条目没有作者时补齐，标签做并集。命中回收站条目时先恢复再合并；没有完整元数据、只有一份PDF 时，生成item\_\allowbreak{}id 为空的孤儿附件。每新增一个来源身份就写一条item\_\allowbreak{}sources。
+
+事务默认每条记录提交一次，也可配置为将若干条记录集中提交；块内每条仍包在独立savepoint中，发生错误时只回滚该条记录。每批开始写import\_\allowbreak{}runs，结束记录状态、新建/\allowbreak{}合并/\allowbreak{}跳过/\allowbreak{}失败计数和失败摘要；全文抓取失败另放pdfFailures，不计入failed 计数。下载失败只影响附件，不删除已经解析出的元数据。
+
+\lead{PDF 标注的坐标锚点与并发控制}用户在文本层拖选文字后，阅读器读取片段所在页、折叠空白后的引文、每段包围矩形的PDF 坐标（points）。锚点按“页码+ 规范化引文+ 四舍五入到0.1 pt 的矩形”计算SHA-256；重复选同一句会有亚像素抖动，量化到0.1 pt 才能稳定命中同一指纹。锚点与归属信息由以下唯一索引约束：
+
+\begin{lstlisting}[language=SQL,numbers=none,frame=none]
+CREATE UNIQUE INDEX ux_annotation_anchor ON annotations
+  (attachment_id, user_id, COALESCE(group_id, 0), page, anchor_hash)
+  WHERE deleted_at IS NULL;
+\end{lstlisting}
+
+插入标注时直接依赖唯一约束，不先“查重再插入”：命中唯一约束冲突 时回查已有记录，把本次新填的批注/\allowbreak{}颜色合并进去并返回既有id。更新批注或颜色时SQL 条件包含id = ? AND version = ? 并递增版本，0 行受影响即抛冲突异常，界面提示刷新，不会覆盖他人修改。删除写deleted\_\allowbreak{}at 软删除，为同步保留墓碑。组内标注还受触发器保护：INSERT 检查有效成员和论文已共享，UPDATE 只在用户或组归属变化时重查；批量同步用client\_\allowbreak{}uuid 做重试幂等键。
+
+\par\noindent{\bfseries 局域网协作协议}\quad{}组主用HttpServer 监听8787 端口；成员POST /\allowbreak{}join 报到后，主机分配从 1,000,000 起的id 区段，成员把本机各表自增id、引用列和sqlite\_\allowbreak{}sequence 整体平移，避免两台设备都从id=1 分配编号而冲突。加入成功后，CollabSessionNotifier 在前台每3 秒同步一次，后台停止、回前台立即同步一次。表4 给出一轮roundTrip() 的固定顺序。\clearpage
+
+\par\noindent\begin{minipage}{\linewidth}\captionof{table}{成员端一次同步的执行顺序}\zihao{5}\renewcommand{\arraystretch}{1.12}\begin{tabularx}{\linewidth}{@{}p{1cm}p{3cm}L@{}}
+\toprule
+\hd{序号}&\hd{操作}&\hd{处理规则}\\
+\midrule
+1&推送本机修改&dumpMineData 只导出“我”在组内写的行，经POST /\allowbreak{}group/\allowbreak{}data 交给主机；主机先鉴权、校验署名与成员资格，再应用。先推后拉，避免本地旧副本覆盖别人刚写的内容。\\[3pt]
+2&拉取小组快照&主机返回本组共享表、成员、活动、讨论和已分享的PDF 清单；成员用applyGroupData 合并，不包含任何私人表。\\[3pt]
+3&下载缺失附件&根据快照中的附件和相对路径，向主机请求本机没有的文件；只收组内登记且大小相符的PDF。\\[3pt]
+4&上传新增附件&成员新增、主机还没有的组内PDF，经POST /\allowbreak{}file 上传；主机核对成员资格和登记字节数后保存到本机。\\[3pt]
+\bottomrule\end{tabularx}\end{minipage}\par\medskip
+
+同步数据契约只导出本组关联的用户、共享条目及其作者/\allowbreak{}标签、成员、共享、组内标注与回复、讨论、活动和每人阅读进度；collections、notes、item\_\allowbreak{}sources、item\_\allowbreak{}collections、私人标注和私人书签不在查询结果中。接收端按父表在前的顺序逐表处理，每行只保留本地实际存在的列，再按主键upsert；快照没有的列不参与更新，所以不下发的client\_\allowbreak{}uuid、invite\_\allowbreak{}code不会被清空，group\_\allowbreak{}items 只插入不更新。单行失败只跳过并记警告，不中断整轮；有写入后用notifyUpdates() 通知Drift 刷新。
+
+目前，成员凭邀请码加入小组，数据通过明文 HTTP 传输，没有TLS 和会话令牌，只适合可信任的局域网或组网，不面向公网。主机对每个请求重新鉴权，设备UUID 只从主机用户表读取，快照不下发client\_\allowbreak{}uuid 和邀请码；JSON 请求体上限2 MB、PDF 上传上限512 MB，上传需匹配登记字节数，文件路径限定在已共享附件内。成员被移出后请求返回401，客户端结束协作会话，但已下载到本机的内容保留。
+
+
+
+\needspace{5\baselineskip}\subsection{界面设计}
+
+界面使用Material 3 的ColorScheme.fromSeed，种子色为\#3E6B89；卡片不加阴影，以14 px 圆角和0.6 pt 描边区分层次，输入框统一圆角和紧凑内边距，阅读区“夜间”只反色PDF 页面而不改应用主题。中文字体内置为Noto Sans SC Regular/\allowbreak{}Bold 子集（主题名PaperSans），并保留系统中文字体回退，使Windows 与Android 的字形一致。
+
+交互上，底部五个主入口保持固定，主操作使用扩展浮动按钮或明确的“导入/\allowbreak{}新建”文字；筛选、选集合等临时操作进入底部面板，长按文献才显示次级管理动作。界面跟随系统浅色/\allowbreak{}深色模式，并分别处理加载、空列表、筛选无结果、错误和缺文件状态。阅读器顶栏/\allowbreak{}底栏可点按隐藏，宽屏时进入双栏；这些约束贯穿各功能页面。
+
+\clearpage\subsection{按页查询标注的索引实验}
+阅读器翻到新的一页时，需要找出这一页尚未删除的标注。前面的唯一索引已经包含页码，为什么还要单独建一个按页查询的索引？
+
+\lead{实验设置}
+在 SQLite 3.50.3 内存数据库中，我们保留标注表与本实验相关的字段，生成 100 份附件，每份 100 页，每页 10 条标注，其中 2 条标记为已删除。固定查询第 42 份附件的第 7 页，先只建标注去重索引，再增加项目中的附件与页码联合索引。两次都执行以下查询：
+
+\begin{lstlisting}[language=SQL,numbers=none,frame=none]
+SELECT id FROM annotations
+WHERE attachment_id = 42 AND page = 7 AND deleted_at IS NULL;
+\end{lstlisting}
+
+\begin{center}
+\begin{tikzpicture}[x=0.00232cm,y=1cm,font=\small]
+\foreach \x/\label in {0/0,1000/{1\,000},2000/{2\,000},3000/{3\,000},4000/{4\,000}}{
+\draw[ink!15] (\x,-0.45)--(\x,1.45);
+\node[below,text=black,font=\footnotesize] at (\x,-0.48) {\label};}
+\foreach \y/\n/\t/\c in {1/4033/仅去重索引/ink,0/63/增加按页索引/black}{
+\node[left] at (0,\y){\t\quad};
+\fill[black!65] (0,\y-0.2) rectangle (\n,\y+0.2);
+\node[right,text=black,font=\bfseries\small] at (\n,\y){\n};}
+\end{tikzpicture}
+\captionof{figure}{同一查询执行的 SQLite 虚拟机指令数（条）}
+\end{center}
+
+两次查询返回的 8 个编号完全相同。查看 \texttt{EXPLAIN QUERY PLAN}，第一次只有附件编号用于索引定位。去重索引中，用户和小组排在页码前面，查询又没有指定这两项，所以数据库还要从该附件的有效标注中筛出第 7 页。增加联合索引后，附件编号和页码都能直接用于定位。
+
+图中数值由 SQLite 进度回调逐条计数。模拟数据在每一页上均匀分布，实际阅读中有的论文只有一两条批注，这时两个索引的差距可能很小。实验也没有计入磁盘读取和 PDF 渲染时间。
+
+
+
+另一次写入验证中，同一选区的私人标注和小组标注可以并存，各自重复提交都会被拒绝；删除私人标注后，可以重新添加。随附的 verify.py 可复现实验。
+
+\clearpage\section{实现的主要功能}
+
+下面按读者实际使用的顺序说明各模块。第 5.7 节列出成员分工，以及导入、阅读和协作模块之间交换的数据。
+
+\needspace{5\baselineskip}\subsection{文献导入与全文获取}
+
+文献导入页汇集四类入口：DOI 导入以CrossRef 为主、失败时改用 doi.org 内容协商；在线检索同时支持OpenAlex 和arXiv；本地PDF 可多选；参考文献可点引用链接单篇处理，也可在“本文参考文献”页批量勾选。在线检索支持标题、作者、年份、引号短语和排除词等写法，可按年份和开放全文筛选，按相关度、被引数或最新发表排序，并按页加载；arXiv 没有被引数，选“被引最多”时退回相关度。
+
+查询和写入数据库分开：检索结果先进入预览页，可解析记录默认勾选，“已在库”显示徽章，解析失败项带原因且不可选；用户确认后，选中记录才交给统一管道。这样宽泛关键词不会在用户没看过前把大量候选写进本地库。在线检索页也可直接勾选导入，完成后回到文献库；导入历史保留每批的来源、状态和新建/\allowbreak{}合并/\allowbreak{}跳过/\allowbreak{}失败计数。
+
+本地PDF 的元数据按以下顺序补全：先读首页文本的DOI，再用文件名中的DOI 或arXiv ID，能拿到DOI 时调用DOI 适配器补标题、作者、年份和期刊，仍补不全时用清理后的文件名作标题。没有识别到标识时元数据状态记为none，有标识但补全失败记为partial，PDF 仍能阅读并可在之后手动编辑。文件仓库按字节流计算SHA-256，路径取pdf/\allowbreak{}< 哈希前两位>/\allowbreak{}< 哈希>.pdf，先写临时文件再重命名；同一内容重复导入不会复制第二份。开放全文由下载器按域名限流（arXiv 3 秒/\allowbreak{}次，其余至少0.6 秒），只在瞬时错误时重试。
+
+参考文献由三种证据聚合：OpenAlex 的referenced\_\allowbreak{}works、CrossRef 的reference 和PDF文本扫描到的DOI/\allowbreak{}arXiv；候选先按标识与标题年份归并，再用OpenAlex 补全。点击PDF 引用链接或选中含标识的文字会弹出文献面板，已在库的条目可直接阅读或分屏打开，未入库的走统一导入；聚合页可批量勾选。阅读器中的链接和选区回调由组员甲提供，候选聚合、库内匹配与写入数据库由组长完成。
+
+\clearpage\subsection{文献库、集合、标签与检索}
+
+文献库首页显示实时条目数与列表，长按条目可改阅读状态、加入集合或移入回收站。ItemQuery 把阅读状态（未读、在读、已读）、元数据状态（完整、待补全、未识别）、年份起止、集合、标签、作者、关键词和排序集中在一份状态中；组合条件在同一句SQL 中用AND 连接，选中条件以可删除的标签显示，可一键清空。排序有最近添加、最早添加、年份倒序和标题字母序；无筛选时顶部显示最多6 篇的“继续阅读”。
+
+列表由watchItemSummaries() 的Drift 流驱动。SQL 先读聚合视图v\_\allowbreak{}item\_\allowbreak{}summary，一次算出作者、标签、附件数、总页数和组内成员读到的最远页码，避免N+1 查询；再追加按当前用户过滤的“我的上次页码”。同一篇论文在个人书架显示自己的进度，在小组横条显示集体进度，切换当前用户不需要改表。搜索框输入防抖280 ms 后再更新查询。
+
+标题和摘要写入items.search\_\allowbreak{}text 时，buildSearchTokens() 先全角转半角、转小写、折叠空白，再把连续汉字按两字一组展开；例如“扩散模型Diffusion”变为“扩散散模模型diffusion”。查询走同一分词函数，每个token 加双引号交给FTS5，多个token 隐式AND。FTS5 使用外部内容表item\_\allowbreak{}fts，插入/\allowbreak{}更新/\allowbreak{}删除触发器保持同步，因此中文查询能命中标题或摘要，并和状态、年份、标签等条件同时使用。
+
+集合用邻接表表示任意层级，collections.parent\_\allowbreak{}id 自引用；同层重名由表达式唯一索引(COALESCE(parent\_\allowbreak{}id,0), name\_\allowbreak{}norm) 阻止。集合筛选用递归CTE 展开子树，移动前检查新父节点不在自身子树内，删除集合会一并删除子集合和关联关系但保留文献。集合页顶部“批量添加文献”和文献库集合筛选里的“管理此集合文献”共用勾选器：已有条目初始勾选，新勾选加入，取消勾选移出；也可从长按菜单或条目详情单独加入。
+
+标签以规范化name\_\allowbreak{}norm 唯一，展示保留原文；新增、重命名、删除标签不影响文献本身，删除标签会清空关联并二次确认。标签有两个来源：条目详情手动增删，以及组长的导入适配器把OpenAlex 关键词、arXiv 分类转为标签；重复导入做标签并集，不覆盖用户后加的标签。点击标签会切回文献库的该标签筛选。
+
+条目详情还承载标题、作者、年份、期刊、摘要、标签、笔记和阅读状态编辑；附件可追加、替换、删除，替换会重置该附件进度，删除只在无其他引用时清理磁盘；回收站可恢复或彻底删除。设置页提供本机身份、存储与结构自检、孤儿附件清理、清除全部数据以及“最近活动”卡片。清除全部数据会清空SQLite、PDF 目录和设置，然后以设备名重建本机身份。
+
+\clearpage\subsection{PDF 阅读、搜索与标注}
+
+阅读器以pdfrx/\allowbreak{}pdfium 连续滚动渲染PDF，点按页面切换沉浸工具栏，阅读期间保持屏幕常亮。目录取自PDF 的outline，底栏可输入或滑动跳页；缩放以页宽为100\%，范围50\%–400\%，面板每格5\% 并带50\%、100\%、200\% 预设，捏合和双击也可改倍率。手动缩放后翻页不再自动回到页宽；从未手调时旋屏会重新适配。当前页码与缩放姿态按用户写入reading\_\allowbreak{}progress，翻页、跳目录或搜索命中后防抖2 秒写，切到后台或销毁时立即保存到本机；下次打开恢复手动倍率。
+
+文档内搜索输入后防抖300 ms，调用PdfTextSearcher.startTextSearch(...)扫描全文档文本层，页面绘制回调画全部命中并区分当前命中，面板显示序号/\allowbreak{}总数和上下一个（到末尾回绕）。直接调用goToMatch() 只保证命中在视口里，靠近页顶时可能被顶栏挡住，因此额外取出命中矩形、换算页面矩阵并写入控制器，把命中真正放在屏幕中央；跳转后两秒暂停自动回贴。PDF 内部页码链接直接跳转；DOI/\allowbreak{}arXiv 链接进入参考文献面板，外链交系统浏览器。夜间模式对渲染结果施加反色矩阵，不改PDF 内容；绘制高亮/\allowbreak{}批注前预反色，夜间显示的颜色仍是用户选的黄、绿、蓝、粉。页书签只记“附件+ 页+ 用户”，不依赖文本层，扫描件也能用，同一页由唯一索引阻止重复。
+
+用户拖选文字后，底部工具条提供复制、复制引用、在文档内搜索、导入参考文献（含标识时）等动作，可选黄、绿、蓝、粉四色，只保存高亮或填写批注一并保存。页面上，纯高亮画半透明色块；有批注的标注不填色，只在每段文字下沿按当前缩放反算线宽画细线，避免遮字。右侧页边批注条只列有文字的批注，按文字位置排布并为它让出独立宽度，可在标注面板关闭，嵌入分栏时不占这一列。标注面板按页分组，显示作者、日期、是否有批注和回复数；用户点页面已有高亮时先按缩放容差命中，已有批注直接显示预览。
+
+批注详情支持作者编辑自己的批注、任何有权限的阅读者回复、作者或该组owner/\allowbreak{}editor 删除。回复写annotation\_\allowbreak{}comments，作者名和回复数从v\_\allowbreak{}annotation\_\allowbreak{}thread 一次查出；标注流监听Drift 表变化，写入后页面自行重绘。没有标注时导出入口置灰并提示；有标注时纯函数buildAnnotationMarkdown() 把标题、页码、引文、批注和回复排成Markdown 按页序复制到剪贴板。
+
+\clearpage\subsection{双栏对照阅读}
+
+SplitReaderPage 横向并排两篇论文而不做上下分屏：每栏至少约310 dp，论文的双栏排版在上下分屏后一列正文放不下，因此最小触发宽度为620 dp；窄于该宽度时只提示返回单篇阅读。两栏分别用ValueKey('split-<side>-<attachmentId>') 构造独立的ReaderPage(embedded:true)，页码、缩放、搜索命中、标注列表各自独立；组员甲提供的嵌入模式把顶栏压成单行、隐藏底栏和页边批注条，并把每栏图片缓存降到48 MB。
+
+工具条提供“添加对照”“左右互换”和统一退出箭头。关闭左栏时把右栏移到左侧并置空右侧，剩余单篇自动占满宽度；只剩一栏时不再显示单栏关闭，退出统一用返回箭头。常亮由分屏容器统一管理，避免两个嵌入阅读器互相抵消；新增对照从附件选择器挑选，并默认排除左栏当前附件。分屏复用完整阅读器的搜索、标注、书签等能力，也为参考文献“在分屏中打开”提供了入口。
+
+\subsection{小组协作、活动记录与共读}
+
+小组是协作最小单位。角色只有组主owner 与成员editor：组主可建组、管理成员和解散小组，两种角色在共享论文、写组内标注、发讨论、记进度上权限相同。邀请码由32 个字符随机取6 位，建组在同一事务中插入组、组主成员行和活动。组主可改角色、移出成员或解散；移出写revoked\_\allowbreak{}at 墓碑，被移出设备不能凭旧邀请码重新加入；解散标记archived\_\allowbreak{}at，组列表不再显示且邀请码失效。
+
+成员加入有两条路径：组主打开局域网协作，应用绑定8787 端口并出示二维码；成员扫码自动提交，或手动输入地址、邀请码、称呼。二维码载荷JoinQrPayload 用本应用前缀加base64url(JSON)编码，带主机基地址、大写邀请码与组名，拒绝非本应用前缀、缺地址或超长内容。主机地址按Tailscale/\allowbreak{}组网地址、Wi-Fi、有线或移动数据、虚拟网卡的顺序挑选，修复了多网卡Windows 上二维码误选Hyper-V 172.x 地址导致手机连不上的问题；Android 模拟器NAT 地址会提示仅本机可达。
+
+加入后，成员端在应用级每3 秒往返同步，切到后台停止，回前台立刻同步一次；没有手动“同步”按钮，读论文时写标注也会在后台推送。完整的四个同步步骤与数据边界见第四章：先推自己的写入，再拉组快照，下载本机缺少的 PDF，再上传主机缺的PDF。界面只共享组内内容：私人文献、私人标注、笔记、集合、书签不出本机；论文和标注共享后只增不减，不传播取消共享与删除。成员退出或被移出后，已下载内容仍在本机保留，只是不再接收新内容。
+
+\clearpage\noindent 讨论由 group\_\allowbreak{}posts 保存，不关联任何论文，空组也能发言；任何有效成员都能发言，但只能删除自己的发言，按时间与id 稳定排序，数据库触发器校验成员资格。小组详情页有“论文、讨论、成员、活动”四个标签，讨论输入框固定在底部；读者翻看旧消息时，只有列表距底部不足 80 像素，收到新消息才会自动滚动。
+
+活动表 activities 只追加记录，不改写历史事件。每条记录包括操作者、时间、摘要、页码/\allowbreak{}颜色等payload 和关联对象；标注、回复等活动与业务写入同事务，组内活动按时间倒序显示（上限100 条），设置页“最近活动”汇总（上限50 条），退出者不会继续看到组内新动态。阅读进度按“附件+ 用户”保存，条目详情的共读面板只展示同一小组内有效成员的页码与总页数，查询条件避免跨组泄露。
+
+\par\needspace{5\baselineskip}\subsection{界面实现与质量保障}
+
+HomeShell 用懒构建的IndexedStack 只为访问过的页面创建组件并保留状态，避免启动时一次跑五套查询；各页统一卡片圆角、描边、字号、状态提示和底部面板交互。中文字体随安装包携带，不依赖目标设备字体；文献库、集合、小组、标签和设置共享同一套主色、留白与按钮层级。
+
+测试分为22 个文件、226 项，覆盖建库与迁移、集合/\allowbreak{}标签、导入与下载、参考文献、阅读与标注、小组权限与局域网协作、二维码/\allowbreak{}网卡选择、清除数据等。协作测试用两个内存数据库和本机HTTP 服务模拟主机/\allowbreak{}成员，验证真实请求、身份迁移、伪造署名和超大请求的拒绝；网络与文件边界用可注入的假适配器或临时目录隔离，不访问公网。组员丙把联调时发现的问题整理成回归用例，模块负责人定位原因并修复。根据小组测试记录，flutter analyze 未报告问题，flutter test 的 226 项测试全部通过。
+
+联调中有六个问题影响了阅读、标注和协作。下面按触发条件说明修复前后的行为。
+
+\lead{关闭一栏却退出整个对照阅读}旧实现把单栏关闭当成关闭整个分屏；现在把另一栏前移、置空被关的一侧，单栏自动占满宽度，只有顶部返回箭头退出分屏。
+
+\lead{重复划同一句，新批注丢失}唯一索引命中后旧逻辑直接返回已有id；现在把本次批注和颜色合并进已有标注，再次划选同一句时也能保留新的批注。
+
+\lead{把私人标注改成组内标注可绕过权限}UPDATE 触发器最初用<> 比较可空的group\_\allowbreak{}id，遇到 NULL 时条件为NULL 不触发；改为IS NOT，并只在归属变化时校验，同时保证被移出成员仍能删除自己的标注。
+
+\lead{主机地址选中Hyper-V 虚拟网卡}直接取第一个IPv4 会让二维码指向手机到不了的172.x；改为按网卡类型和地址段评分，优先组网地址与Wi-Fi，仅在没有其他可用地址时选用虚拟网卡，并用纯函数单测覆盖多网卡顺序。
+
+\lead{先建本地小组讨论、再加入局域网小组后历史丢失}id 段迁移要同时改主键、引用列和sqlite\_\allowbreak{}sequence，触发器还会在迁移中间态误判非成员；修复为迁移期间暂时移除标注/\allowbreak{}讨论触发器，事务完成后再按原DDL 重建，并新增从空库到往返同步的端到端用例。
+
+\lead{中文字体随系统变化、选区菜单在窄屏溢出}后者把“更多”菜单移到引文行；前者把Noto Sans SC 子集随包携带并设回退，使Windows 与Android 的界面字样一致。
+
+\needspace{5\baselineskip}\subsection{成员分工与模块衔接}
+
+大家贡献一致，组长还格外统筹工作。两次汇报均由组长统筹，各成员提供本模块的演示材料，组员丙检查界面与演示环境。
+
+\par\noindent\begin{minipage}{\linewidth}\captionof{table}{小组成员与具体工作}\zihao{5}\renewcommand{\arraystretch}{1.12}\begin{tabularx}{\linewidth}{@{}p{1.7cm}L@{}}
+\toprule
+\hd{成员}&\hd{主要工作}\\
+\midrule
+组长&统筹与框架：确定模块边界、拆任务和集成节奏；搭Flutter 应用壳、五页底部导航、Provider/\allowbreak{}数据层基线与写入后刷新机制；主导两次课程汇报。导入与分屏：DOI/\allowbreak{}arXiv/\allowbreak{}OpenAlex、本地PDF、参考文献导入与统一管道；导入历史与报告；双栏对照容器、附件选择、单栏关闭与左右互换。\\[3pt]
+组员甲&阅读器：PDF 渲染与缩放、目录/\allowbreak{}页码/\allowbreak{}翻页、文档内搜索与命中居中、内外链接、常亮、夜间反色、阅读姿态、进度保存到本机、页书签、复制引用、选词搜索；为对照阅读提供嵌入模式。标注：选区取矩形和引文、四色高亮、批注/\allowbreak{}回复/\allowbreak{}删除/\allowbreak{}编辑、锚点哈希与去重、版本乐观锁、页边批注条、按页列表、Markdown 导出、组内标注权限判断。\\[3pt]
+组员乙&最近活动：activities 表、事务内写活动、组内时间线与设置页“最近活动”、按成员资格过滤可见性。小组协作：建组/\allowbreak{}角色/\allowbreak{}成员与共享管理、邀请码与二维码加入、局域网主机/\allowbreak{}成员同步、文件补齐、讨论、共读者进度面板、移出与解散、同步安全校验。\\[3pt]
+组员丙&界面：Material 3 主题与配色、随包中文字体、通用卡片/\allowbreak{}底部面板/\allowbreak{}空态/\allowbreak{}错态、窄屏与宽屏适配、全应用界面走查；条目详情、笔记/\allowbreak{}阅读状态、附件、回收站、设置和“清除全部数据”的界面实现。文献库与质量：多级集合及批量添加/\allowbreak{}移出、标签增删改、作者/\allowbreak{}状态/\allowbreak{}年份/\allowbreak{}集合子树/\allowbreak{}标签组合筛选、FTS5 中文检索；牵头测试与回归，覆盖226 项用例。\\[3pt]
+\bottomrule\end{tabularx}\end{minipage}\par\medskip
+
+\lead{导入与阅读}组长负责取数、匹配与写入数据库，组员甲在阅读器提供链接和选区回调；二者在“导入参考文献”“分屏打开”处衔接。分屏容器由组长实现，渲染、搜索、标注全部复用组员甲的ReaderPage。
+
+\lead{阅读与协作}组员甲负责记录标注、回复和个人进度；组员乙负责组内同步、活动、共读面板与讨论。权限由阅读器提示、数据库触发器和同步接收端共同保证，冲突以数据库拒绝为准。
+
+\lead{界面与各模块}组员丙制定主题、字体、组件与测试策略，各模块负责人复用约定、定位并修复各自模块的问题并补用例；组员乙的“最近活动”数据独立，卡片样式和设置入口由组员丙统一。
+
+\needspace{8\baselineskip}\section{总结}
+
+\needspace{5\baselineskip}\subsection{完成情况与设计体会}
+
+Paper Reader 已能在 Android 和 Windows 上完成文献管理、阅读标注、双栏对照与局域网共读。数据库升级到 v8，21 张表之外还使用了聚合视图、FTS5 索引和权限触发器。
+
+联调时，最容易漏掉的是同一操作的第二种入口。新建组内标注会检查成员资格，但用户也可以先写私人批注，再改成组内可见。前者是插入，后者是更新。如果只验证插入路径，测试即使通过，也不能说明权限检查完整。把这两种操作并排写成用例后，才发现空值比较会让更新触发器跳过检查。
+
+\needspace{5\baselineskip}\subsection{实际使用中的便利}
+
+\lead{统一的多源导入管道}不同来源先统一成同一种记录，检索结果经预览后再写入数据库；文件哈希、来源键和DOI/\allowbreak{}arXiv 逐级去重，后到记录只补空缺，每条记录单设保存点，一条记录失败不影响其余条目。
+
+\lead{局域网下扫码加入的小组共读}组主在应用内开启局域网协作并出示二维码，成员扫码即入；论文、PDF、标注、讨论、活动和进度在组内同步，不依赖云账号，课堂演示和小组讨论都省去额外部署。
+
+\lead{快捷添加参考文献至文献库}PDF 引用链接和文字选区中的DOI/\allowbreak{}arXiv 能直接唤起文献面板；已入库的立即定位或分屏打开，未入库的从预览导入，减少在浏览器、文件管理器和文献库之间往返。
+
+\lead{分屏对照阅读}宽屏下左右各开一篇论文，适合正文与参考文献、两篇相关论文并排阅读；两栏复用完整阅读器但状态独立，可左右互换、单栏关闭，窄屏则明确提示返回单篇。
+
+\lead{移动端与Windows 端支持}同一套 Flutter 代码可在 Android 手机、平板和 Windows 桌面运行，主要导入、阅读与协作流程在两端都可用；Windows 端用地址和邀请码加入，功能不因缺少摄像头而中断。
+
+\clearpage
+
+\needspace{5\baselineskip}\subsection{使用限制与改进方向}
+
+\lead{局域网小组协作容易受网络环境影响}它依赖同一局域网或组网、固定端口和明文HTTP；Wi-Fi 切换、防火墙、虚拟网卡、主机休眠或连接中断都可能带来连不上、地址选错、同步延迟或状态不一致等问题。这是加入该功能时在实现成本与难度之间做的取舍：为在课程周期内完成可用版本，选择了组主内嵌HTTP 服务、成员端定时往返和手动输入地址的备用方案，没有搭建云服务、中继或复杂重连机制，因此稳定性打磨不足。后续可加入TLS/\allowbreak{}配对确认、断线重连、增量同步和更完整的网络环境测试，再考虑中继或本地持久队列。
+
+\lead{协作功能范围有边界}每台设备同时只参加一个小组，同步只增不减，不传播取消共享和删除，也没有云备份与离线补传。后续可加入不同小组之间的数据隔离、删除与撤回墓碑以及可靠的离线补传。
+
+\lead{扫描件和阅读版式有限}只有连续滚动，不做单页布局或页边裁剪；扫描件无文本层，不能文字搜索和文字标注；pdfrx 不暴露内嵌XMP/\allowbreak{}DocInfo，元数据只能靠首页、文件名和网络补全；全文只覆盖开放获取版本。后续可接入OCR 文本层、单页/\allowbreak{}裁边视图和PDF 元数据解析器，没有开放全文时给出更清晰的获取指引。
+
+\lead{数据管理仍不完整}没有账号体系、云同步、备份恢复入口或与外部文献管理软件的双向同步；数据只在应用私有目录，重装或清除全部数据前需自行保留。可优先补本地导出/\allowbreak{}导入和自动备份，再考虑跨端同步。
+
+\lead{平台覆盖和性能边界}Android 是实际验收平台，Windows 不能用摄像头扫码，iOS 只完成配置未真机验证；文献库一次加载全部条目，数据到数千条后首屏和筛选可能变慢。后续可补iOS/\allowbreak{}Windows 回归、分页加载、列表索引和流式搜索。
+
+\end{document}
